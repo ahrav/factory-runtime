@@ -3040,35 +3040,114 @@ fn the_mode_of_the_tree_itself_and_above_it_says_nothing() {
     }
 }
 
-/// A line approves a tree with a closed file. Rejects a gate that opens it by itself, one that is silent about it, and
-/// a cure that needs a second approval.
+/// The gate preserves the permissions of PAGE.md and names the file on every pass. The refusal fails passes for one day from the first refusal for that
+/// approval.
 #[test]
-fn an_approved_tree_with_a_closed_file_waits_for_its_mode() {
+fn an_approved_tree_with_a_closed_file_fails_the_passes_for_a_day() {
     let (fleet, _) = owed::five_pages();
     let tree = fleet.draft("a", "a");
     let page = Path::new(&tree).join("PAGE.md");
-    mode(&page, 0o600);
-    let day = "2026-12-25T00:00Z";
-    fleet.expect(&[["h1", "one", day, "page", &tree, &just_now()]]);
+    let approved = format!("{}:{tree}", fleet.digest(&tree));
+    let (day, now) = ("2026-12-25T00:00Z", just_now());
+    let approves = |now: &str| fleet.expect(&[["h1", "one", day, "page", &approved, now]]);
+    approves(&now);
     let expected = fleet.host.path("expected");
     let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
-    for _ in 0..2 {
+    let named = "closed to other logins: PAGE.md. ";
+    let fails = || {
         let out = gate();
         let said = text(&out.stderr);
-        assert!(!out.status.success(), "{out:?}");
+        assert!(!out.status.success() && said.contains(named), "{out:?}");
+        assert!(said.contains("the approved tree was refused at"), "{said}");
         assert!(
-            said.contains("page: its approved tree")
-                && said.contains("closed to other logins: PAGE.md. "),
+            said.contains("The agent that made the tree opens it within a day"),
             "{said}"
         );
-        assert!(candidates(&fleet).is_empty());
+    };
+    for shut in [0o600, 0o000] {
+        mode(&page, shut);
+        fails();
+        fails();
+        assert_eq!(page.metadata().unwrap().permissions().mode() & 0o777, shut);
     }
+    let place = candidates(&fleet).remove(0);
+    assert_eq!(candidates(&fleet).len(), 1);
+    ended(&place, "refused", named);
+    assert!(!place.join("tree").exists());
+    let since = |minutes: i64| {
+        let at = ago(minutes);
+        change(&place.join("outcome.json"), |own| {
+            own["since"] = at.trim().into()
+        });
+        at.trim().to_owned()
+    };
+    since(24 * 60 - 5);
+    fails();
+    let first = since(24 * 60 + 5);
+    for _ in 0..2 {
+        let out = gate();
+        let said = text(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        let line = format!("the approved tree was refused at {first}: ");
+        assert!(said.contains(&line) && said.contains(named), "{said}");
+        assert!(
+            said.contains("the keeper of the channel hands this line to"),
+            "{said}"
+        );
+        assert_eq!(outcome(&place)["since"], *first);
+    }
+    // An absent path fails the pass at any age of the refusal.
+    let moved = fleet.host.dir.join("moved");
+    fs::rename(&tree, &moved).unwrap();
+    let out = gate();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("No such file"), "{out:?}");
+    fs::rename(&moved, &tree).unwrap();
+    assert!(gate().status.success());
+    // A later approval of the same tree begins its own day.
+    let later = just_now();
+    approves(&later);
+    fails();
+    approves(&now);
+    assert!(gate().status.success());
+    assert_eq!(count(&fleet, "releases"), 1);
+    approves(&later);
     mode(&page, 0o604);
     let out = gate();
     assert!(
         text(&out.stdout).contains("shipped as release 2"),
         "{out:?}"
     );
+    assert!(out.status.success() && count(&fleet, "releases") == 2);
+}
+
+#[test]
+fn an_approved_tree_with_a_directory_that_nobody_enters_has_the_same_day() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let notes = Path::new(&tree).join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("list"), "list").unwrap();
+    open_all(Path::new(&tree));
+    let (approved, now) = (format!("{}:{tree}", fleet.digest(&tree)), just_now());
+    fleet.expect(&[["h1", "one", "2026-12-25T00:00Z", "page", &approved, &now]]);
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &fleet.host.path("expected")]);
+    for shut in [0o000, 0o600] {
+        mode(&notes, shut);
+        let out = gate();
+        assert!(!out.status.success(), "{out:?}");
+        let named = "closed to other logins: notes/. ";
+        assert!(text(&out.stderr).contains(named), "{out:?}");
+    }
+    let place = candidates(&fleet).remove(0);
+    change(&place.join("outcome.json"), |own| {
+        own["since"] = ago(25 * 60).trim().into()
+    });
+    let out = gate();
+    assert!(out.status.success(), "{out:?}");
+    mode(&notes, 0o755);
+    gate();
+    ended(&place, "shipped", "");
 }
 
 /// An approved tree was refused, and a file of it is closed by the time of its next try. Rejects a gate that opens the file then, and one
@@ -3105,6 +3184,19 @@ fn a_retried_approval_with_a_closed_file_keeps_its_last_try() {
     let why = format!("page: its approved tree {digest} is not shipped: {tree}: 1 of its entries");
     assert!(said.contains(&why), "{said}");
     assert!(files_in(&place) == before && candidates(&fleet).len() == 1);
+    let files = [
+        fleet.host.dir.join("channel/hosts/h1.json"),
+        place.join("outcome.json"),
+    ];
+    let kept = files.clone().map(|file| fs::read(file).unwrap());
+    change(&files[0], |report| report["at"] = ago(60).into());
+    change(&files[1], |outcome| outcome["since"] = ago(25 * 60).into());
+    let out = gate();
+    let said = text(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(said.contains("the approved tree was refused at"), "{said}");
+    assert!(!said.contains("is not shipped"), "{said}");
+    (files.iter().zip(kept)).for_each(|(file, bytes)| fs::write(file, bytes).unwrap());
     fleet.expect(&[first, ["h2", "two", day, "page", &other, &now]]);
     let out = gate();
     assert!(out.status.success(), "{out:?}");

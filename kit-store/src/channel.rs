@@ -1968,7 +1968,14 @@ fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()
         let mut needs = 0o004;
         if seen.is_dir() {
             (name, needs) = (name + "/", 0o005);
-            closed(&entry.path(), &name, shut)?;
+            match closed(&entry.path(), &name, shut) {
+                // On `PermissionDenied`, `name` represents the entire subtree in `shut`.
+                Err(why) if why.kind() == ErrorKind::PermissionDenied => {
+                    shut.push(name);
+                    continue;
+                }
+                done => done?,
+            }
         }
         if seen.permissions().mode() & needs != needs {
             shut.push(name);
