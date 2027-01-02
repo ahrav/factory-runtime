@@ -3410,9 +3410,23 @@ fn a_release_is_laid_under_the_lock_that_its_own_test_names() {
     let said = whole.host.pass();
     assert_eq!(whole.read("LEAD.md"), "read three\n", "{said}");
     // A file of the release itself is no lock, since the lay puts another one in its place.
-    needs("echo hold: LEAD.md", "read four\n");
+    std::os::unix::fs::symlink("LEAD.md", whole.at("alias")).unwrap();
+    for name in ["LEAD.md", "alias", "ops/../LEAD.md"] {
+        needs(&format!("echo hold: {name}"), "read four\n");
+        let said = whole.host.pass();
+        assert!(said.contains("this release changes that file"), "{said}");
+        assert_eq!(whole.read("LEAD.md"), "read three\n");
+    }
+    // The open of a pipe ends at once.
+    let pipe = whole.at("ops/pipe");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    needs("echo hold: ops/pipe", "read four\n");
     let said = whole.host.pass();
-    assert!(said.contains("this release changes that file"), "{said}");
+    assert!(said.contains("so no lock"), "{said}");
     assert_eq!(whole.read("LEAD.md"), "read three\n");
     // A lock that is not there holds nothing, so nothing is laid.
     needs("echo hold: gone/lock", "read four\n");

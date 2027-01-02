@@ -1178,12 +1178,13 @@ fn ask_with(
 /// The lock at PATH, a file or a directory, held alone. The other word says why not.
 fn held_alone(path: &Path) -> Res<Result<File, String>> {
     let shown = path.display();
-    // An open of a pipe would wait for its other end.
-    let kind = path.metadata().at(&shown)?;
+    // Without NONBLOCK the open of a pipe would wait for its other end.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(openat(CWD, path, flags, Mode::empty()).at(&shown)?);
+    let kind = file.metadata().at(&shown)?;
     if !kind.is_file() && !kind.is_dir() {
         return Err(format!("{shown}: no file and no directory, so no lock"));
     }
-    let file = File::open(path).at(&shown)?;
     match file.try_lock() {
         Ok(()) => Ok(Ok(file)),
         Err(TryLockError::WouldBlock) => Ok(Err(format!("another program holds {shown}"))),
@@ -1656,18 +1657,22 @@ pub fn lay(
                 Ok(said) => said,
             };
             if let Some(lock) = named(&said).filter(|_| hold.is_none()) {
-                // A rename puts another file in the place of the one that is held.
-                let own = |step: &Step| dir.join(&step.path);
-                if steps.iter().any(|step| own(step) == lock) {
-                    return Ok(Some(format!(
-                        "the release's own test names the lock {}, and this release changes that file",
-                        lock.display()
-                    )));
-                }
-                match held_alone(&lock)? {
+                let file = match held_alone(&lock)? {
                     Err(why) => return Ok(Some(why)),
-                    Ok(file) => hold = Some((lock, file)),
+                    Ok(file) => file,
+                };
+                // A rename puts another file in the place of the one that is held. The name of the lock can lead to that file by a link or by `..`.
+                let one = |kind: &fs::Metadata| (kind.dev(), kind.ino());
+                let held = one(&file.metadata().at(lock.display())?);
+                for step in &steps {
+                    if files::seen(&dir.join(&step.path))?.is_some_and(|kind| one(&kind) == held) {
+                        return Ok(Some(format!(
+                            "the release's own test names the lock {}, and this release changes that file",
+                            lock.display()
+                        )));
+                    }
                 }
+                hold = Some((lock, file));
                 // What the test saw can have changed ahead of the lock.
                 said = match ask()? {
                     Err(why) => return Ok(Some(why)),
