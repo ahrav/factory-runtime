@@ -12,6 +12,7 @@ use crate::host::{Config, Top, SELF};
 use crate::lapse;
 use crate::late;
 use crate::looked::{self, Passed};
+use crate::overtaken;
 use crate::pass::{older, PATIENCE, STEP};
 use crate::text::{parse_rfc3339, rfc3339, shown as plain};
 use crate::trial::{Trial, Verdict, STILL};
@@ -1767,12 +1768,12 @@ pub struct Seen {
     /// Each host whose report does not read, with the reason.
     pub lost: BTreeMap<String, String>,
     /// Each host under whose name something else lies than a whole report of it, with the reason. That is no word of the host and no silence.
-    strange: BTreeMap<String, String>,
+    pub strange: BTreeMap<String, String>,
     /// The last whole report of each host whose present one does not read, or has a join whose record does not. `unknown` stands for it
     /// where nothing says which kits the host has.
     pub last: BTreeMap<String, Value>,
     /// The whole reports of this look, each under the name of its object. `keep` lays them.
-    whole: BTreeMap<String, Value>,
+    pub whole: BTreeMap<String, Value>,
     /// `judge` uses these parcels to match releases across channels. The error says why a record does not read.
     parcels: BTreeMap<(String, u64), Res<Parcel>>,
     pub removed: BTreeMap<String, Value>,
@@ -2702,12 +2703,16 @@ pub fn advance(
     }
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
+        let ends = |kit: &str, row: &Row, staged: &Staged, frozen: Option<&Frozen>| {
+            let place = (channel, key, &all[..], at);
+            overtaken::ends(place, (kit, row), staged, frozen, scratch)
+        };
         let seen = all[at].as_ref().ok();
         let rest = seen.and_then(default_rest);
         if let Err(why) = step(
             channel,
             key,
-            judged,
+            (judged, ends),
             (seen, rest),
             &mut said,
             &mut faults,
@@ -2746,7 +2751,10 @@ fn heads<'a>(channels: &'a [Channel], all: &'a [Res<Seen>]) -> Vec<(&'a Channel,
 fn step(
     channel: &Channel,
     key: &Path,
-    judged: impl Fn(&str, &Staged) -> Stage,
+    (judged, ends): (
+        impl Fn(&str, &Staged) -> Stage,
+        impl Fn(&str, &Row, &Staged, Option<&Frozen>) -> Res<Option<String>>,
+    ),
     (seen, rest): (Option<&Seen>, Option<u64>),
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
@@ -2793,6 +2801,18 @@ fn step(
             };
             let moved = match judged {
                 Stage::Waits(waits) => {
+                    match ends(kit, row, &staged, frozen.as_ref()) {
+                        Ok(None) => {}
+                        Ok(Some(word)) => {
+                            said.push(format!("{name} {word}"));
+                            row.end(release);
+                            changed = true;
+                            continue;
+                        }
+                        Err(why) => faults.push(format!(
+                            "{name}: its trial does not end now, and the next `advance` looks again: {why}"
+                        )),
+                    }
                     let mine: BTreeSet<_> = waits.iter().filter_map(Wait::host).collect();
                     for host in mine {
                         *waiting.entry(host.to_owned()).or_insert(0) += 1;
@@ -3587,6 +3607,10 @@ fn halt(
     };
     let beside = row.trials().rev().find(beside);
     let beside = beside.map(|other| other.release.generation);
+    // A release that stood was in use without the earlier one at each later stage.
+    let trial = !why.starts_with(STOOD);
+    let ended = || overtaken::beside(channel, (kit, row), of, scratch);
+    let beside = beside.or_else(|| trial.then(ended).flatten());
     let last = row.back.replace(Back {
         generation,
         of,

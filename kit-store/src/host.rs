@@ -1035,7 +1035,7 @@ pub fn retired(top: &Top, linked: Keep) -> Res<Left> {
     Ok(all)
 }
 
-fn numbers(version: &str) -> [u64; 3] {
+pub fn numbers(version: &str) -> [u64; 3] {
     let mut parts = version.trim().split('.');
     [(); 3].map(|()| parts.next().and_then(|n| n.parse().ok()).unwrap_or(0))
 }
