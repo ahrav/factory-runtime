@@ -8,12 +8,20 @@ fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// The values of `Written-by` in the message of a commit that git made from TEXT, with MODEL as the session's word.
-fn names(case: &str, model: Option<&str>, text: &str) -> Vec<String> {
-    let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("author-{case}"));
-    let _ = std::fs::remove_dir_all(&top);
-    std::fs::create_dir_all(&top).unwrap();
-    let git = |words: &[&str]| {
+struct Repository(PathBuf);
+
+impl Repository {
+    fn new(case: &str) -> Self {
+        let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("author-{case}"));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let made = Repository(top);
+        assert!(made.git(None, &["init", "-q", "-b", "main"]).0);
+        made
+    }
+
+    /// Git with the hooks of this tree, and MODEL as the session's word.
+    fn git(&self, model: Option<&str>, words: &[&str]) -> (bool, String) {
         let mut git = Command::new("git");
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("GIT_") {
@@ -21,21 +29,37 @@ fn names(case: &str, model: Option<&str>, text: &str) -> Vec<String> {
             }
         }
         git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_EDITOR", "true")
             .env_remove("PI_MODEL");
         if let Some(model) = model {
             git.env("PI_MODEL", model);
         }
         git.args(["-c", "user.name=a", "-c", "user.email=a@b", "-c"]);
         git.arg(format!("core.hooksPath={}", tree().join("hooks").display()));
-        let out = git.args(words).current_dir(&top).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
-    };
-    git(&["init", "-q"]);
-    git(&["commit", "-q", "--allow-empty", "-m", text]);
-    let told = git(&["log", "-1", "--format=%(trailers:key=Written-by,valueonly)"]);
-    let told = told.lines().filter(|line| !line.is_empty());
-    told.map(str::to_owned).collect()
+        let out = git.args(words).current_dir(&self.0).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    fn commit(&self, model: Option<&str>, file: &str, text: &str) {
+        std::fs::write(self.0.join(file), text).unwrap();
+        assert!(self.git(None, &["add", "-A"]).0);
+        assert!(self.git(model, &["commit", "-q", "-m", text]).0);
+    }
+
+    /// The values of `Written-by` in the last commit.
+    fn names(&self) -> Vec<String> {
+        let form = "--format=%(trailers:key=Written-by,valueonly)";
+        let (_, told) = self.git(None, &["log", "-1", form]);
+        let told = told.lines().filter(|line| !line.is_empty());
+        told.map(str::to_owned).collect()
+    }
+}
+
+/// What a commit with TEXT says.
+fn names(case: &str, model: Option<&str>, text: &str) -> Vec<String> {
+    let made = Repository::new(case);
+    made.commit(model, "one", text);
+    made.names()
 }
 
 #[test]
@@ -59,4 +83,49 @@ fn a_name_that_the_author_gave_stays() {
 #[test]
 fn a_commit_outside_a_session_names_nobody() {
     assert!(names("none", None, "one").is_empty());
+}
+
+/// Rejects a hook that names the session which only moves a commit.
+#[test]
+fn a_rebase_and_a_cherry_pick_name_nobody() {
+    let made = Repository::new("moved");
+    made.commit(None, "first", "first");
+    assert!(made.git(None, &["checkout", "-q", "-b", "side"]).0);
+    made.commit(None, "two", "two");
+    made.commit(Some("other.model-2"), "three", "three");
+    assert!(made.git(None, &["checkout", "-q", "main"]).0);
+    made.commit(None, "four", "four");
+    let session = Some("maker.model-1");
+    assert!(made.git(session, &["cherry-pick", "side~1"]).0);
+    assert!(made.names().is_empty());
+    assert!(made.git(None, &["reset", "-q", "--hard", "HEAD~1"]).0);
+    assert!(made.git(session, &["rebase", "-q", "main", "side"]).0);
+    assert_eq!(made.names(), ["other.model-2"]);
+    assert!(made.git(None, &["reset", "-q", "--hard", "HEAD~1"]).0);
+    assert!(made.names().is_empty());
+}
+
+/// The one who amends wrote a part of it, and nobody knows who wrote the rest.
+#[test]
+fn an_amend_keeps_what_the_commit_says() {
+    let made = Repository::new("amend");
+    let amend = ["commit", "-q", "--amend", "--no-edit", "--allow-empty"];
+    made.commit(None, "one", "one");
+    assert!(made.git(Some("maker.model-1"), &amend).0);
+    assert!(made.names().is_empty());
+    made.commit(Some("other.model-2"), "two", "two");
+    assert!(made.git(Some("maker.model-1"), &amend).0);
+    assert_eq!(made.names(), ["other.model-2"]);
+}
+
+#[test]
+fn a_commit_without_a_message_is_refused_as_before() {
+    let made = Repository::new("empty");
+    std::fs::write(made.0.join("one"), "1").unwrap();
+    assert!(made.git(None, &["add", "-A"]).0);
+    assert!(
+        !made
+            .git(Some("maker.model-1"), &["commit", "-q", "-m", ""])
+            .0
+    );
 }
