@@ -274,6 +274,19 @@ fn an_overtaken_trial_stays_while_a_host_or_the_head_has_a_word_against_its_end(
         record["urgent"] = "a made reason".into();
         sign_at(&fleet.host, place, &record);
     });
+    stays("a later release that holds a change", &two, &|| {
+        let place = "channel/tool/releases/3.json";
+        let mut record = body(&fleet.host.dir.join(place));
+        record["holds"] = json!(["0".repeat(64)]);
+        sign_at(&fleet.host, place, &record);
+    });
+    for (part, release) in [("exercised", 3001), ("previous", 2001)] {
+        stays(&format!("a revision that is {part}"), &two, &|| {
+            change(&report, |report| {
+                report["campaigns"][0][part] = release.into()
+            });
+        });
+    }
     let other = "/release/contract";
     stays("another contract", &two, &record(1, other, "v0".into()));
     stays("no tree of what stands", &two, &|| {
