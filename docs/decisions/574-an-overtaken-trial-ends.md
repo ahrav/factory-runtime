@@ -8,6 +8,11 @@ words in the records that the head does not name, eight at most, and names the e
 the note and signs the head. The words say that the release was overtaken at each of its hosts, which is true of a trial that goes on too. A trial whose note
 the channel does not take stays.
 
+**The publisher turns it on,** by `KIT_STORE_OVERTAKEN=ends` in the environment of `advance`. Where a release of the store is taken back, the earlier program
+signs the channels again. One ahead of 0.3.310 reads no note: by a run, its `stop` of two channels by the number of an ended trial ended the release that stood in
+the other one. So the word goes in once the release that stands and the one behind it both read the note. This is the step on the live channel that
+[the rule on holds](463-a-hold-on-a-merge.md) asks for, and an issue with the label `live-step` keeps it.
+
 The trial stays where a host or a way back can still need it. [The README](../../kit-store/README.md#several-releases-on-trial) has the list. Six
 points of it are choices:
 
@@ -39,8 +44,8 @@ ended each by a `stop`.
 The program writes no `stop` in its place. A `stop` refuses each candidate that was handed in ahead of it, so the end that makes room would refuse what
 waits for that room. It also takes its tree for a bad one: where the release that stands has the same tree, nothing leads back to that.
 
-The mark is text in a field that each build has. An earlier publisher signs no head over a field that it does not know. So that one can take over at any
-time.
+The mark is text in a field that each build has. An earlier publisher signs no head over a field that it does not know. So that one can take over and
+signs, and only the meaning of an ended number is lost to it.
 
 **What it costs:** a good release that was overtaken does not come back where the later one is stopped. Its tree has to be shipped again. The end of a
 trial with one later release takes five calls of the bucket, and one more for each number in between. A `stop` of a trial takes one more for each number behind

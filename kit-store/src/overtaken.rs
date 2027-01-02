@@ -19,6 +19,10 @@ use std::path::Path;
 /// The number of the later release follows. A call that is cut off behind the note leaves the trial open, and the words are true of that one too.
 const BY: &str = "At each host of its trial it was overtaken by release ";
 
+/// The name and the word in the environment of `advance` that turn this on. A store ahead of 0.3.310 reads no note, so a `stop` of two channels by it takes
+/// the number of an ended trial for the release of the other channel. A publisher whose way back leads to such a store leaves the word out.
+const ON: (&str, &str) = ("KIT_STORE_OVERTAKEN", "ends");
+
 /// The first store whose way back takes along what a campaign changed on a trial that it passes over.
 const CARRIES: [u64; 3] = [0, 3, 301];
 
@@ -76,7 +80,7 @@ impl Over {
 }
 
 /// Notes the end of the trial STAGED of ROW in the record of its release, where CHANNEL lets it end. The answer is what `advance` says of that, and the
-/// caller takes the trial out of the head. None: it stays.
+/// caller takes the trial out of the head. None: it stays, as each does where the caller has not turned this on.
 pub fn ends(
     (channel, key, all, at): (&Channel, &Path, &[Res<Seen>], usize),
     kit: (&str, &Row),
@@ -84,6 +88,9 @@ pub fn ends(
     frozen: Option<&Frozen>,
     scratch: &Path,
 ) -> Res<Option<String>> {
+    if std::env::var_os(ON.0).is_none_or(|word| word != ON.1) {
+        return Ok(None);
+    }
     let Some(over) = find((channel, all, at), kit, staged, frozen, scratch)? else {
         return Ok(None);
     };
