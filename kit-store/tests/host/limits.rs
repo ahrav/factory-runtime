@@ -272,6 +272,14 @@ fn a_channel_without_a_head_has_no_room_in_the_list() {
         channel["head"].is_null() && channel.get("room").is_some_and(Value::is_null),
         "{channel}"
     );
+    fs::write(host.dir.join("channel/head.json"), "no head").unwrap();
+    let words = ["fleet", &host.path("channel.json"), "--json"];
+    let out = host.command().args(words).output().unwrap();
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("\"fault\"") && !said.contains("\"room\""),
+        "{said}"
+    );
 }
 
 /// Gives each of KITS the release 1 of `tool` in the channel, so that a `stop` can sign it again.

@@ -462,7 +462,7 @@ channel. It has the hosts that most of the trials wait for, each with their numb
 out of the count, and `stop` ends a trial. One that is [overtaken at each host](#several-releases-on-trial) ends by itself.
 
 **`fleet CHANNEL.json --json` has the same as `room`, beside `head`,** for a program that ships by itself and waits until there is room. A channel without a head
-has `null` there.
+has `null` there. One whose head or reports do not read has `fault` with the reason, and neither `head` nor `room`.
 
 | Part of `room` | What it holds |
 |---|---|
