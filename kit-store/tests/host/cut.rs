@@ -146,6 +146,11 @@ pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: c_uint)
     if flags & 0o100 != 0 && makes(path) {
         return -1;
     }
+    let made = error(&[("READ", OsStr::from_bytes(CStr::from_ptr(path).to_bytes()).into())]);
+    if made != 0 {
+        *__errno_location() = made;
+        return -1;
+    }
     let next = dlsym(-1isize as *mut c_void, c"open64".as_ptr());
     std::mem::transmute::<_, extern "C" fn(*const c_char, c_int, c_uint) -> c_int>(next)(path, flags, mode)
 }
@@ -176,8 +181,8 @@ pub unsafe extern "C" fn write(fd: c_int, from: *const c_void, size: usize) -> i
 "##;
 
 /// `LISTING=DIR` in `faults` selects `readdir64` calls whose directory descriptor resolves to `DIR` and whose starting `telldir` is zero. `ENTRY=PATH`
-/// selects the full entry path built from that directory and the returned name. `OPEN=PATH`, `LOOK=PATH` and `LINK=PATH` match the pathname argument
-/// to `opendir`, `statx` and `readlink` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with `EIO`; otherwise the
+/// selects the full entry path built from that directory and the returned name. `OPEN=PATH`, `LOOK=PATH`, `LINK=PATH` and `READ=PATH` match the
+/// pathname argument to `opendir`, `statx`, `readlink` and `open64` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with `EIO`; otherwise the
 /// N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted. `MAKE=DIR`
 /// selects `mkdir` and `O_CREAT` calls whose target has parent `DIR`. `WRITE=PATH` selects writes to `PATH`. `BELOW=DIR` selects writes to the
 /// files below `DIR`. When `QUIET` is unset, each failed call prints `a made fault` to stderr.
@@ -885,6 +890,88 @@ fn a_leave_where_one_look_or_two_fail_loses_nothing_and_the_next_one_ends_it() {
     }
 }
 
+/// A first `leave` gave `tool` back and failed behind that. Rejects a second one that takes the program for a changed one where a read of it fails.
+#[test]
+fn a_second_leave_looks_at_a_program_that_is_back_once_more_and_names_it_at_the_second_error() {
+    for (beside, call_of) in [(false, "READ"), (false, "LOOK"), (true, "LOOK")] {
+        for (second, turn) in (1..).flat_map(|turn| ["", ",5"].map(|second| (second, turn))) {
+            let host = three_ways_in();
+            let tool = host.dir.join("work/tool");
+            fs::rename(tool.with_file_name("tool.own"), &tool).unwrap();
+            if beside {
+                fs::hard_link(&tool, tool.with_file_name("tool.own")).unwrap();
+            }
+            let fault = [
+                format!("{call_of}={}", tool.display()),
+                nth(5, turn) + second,
+            ];
+            let out = faulty(&fault, &host, &LEAVE);
+            let said = text(&out.stdout);
+            assert!(!said.contains("changed by hand"), "{fault:?}: {out:?}");
+            assert_eq!(starts(&tool), "own x");
+            let failed = met(&out) && second == ",5";
+            assert_eq!(
+                out.status.code(),
+                Some(i32::from(failed)),
+                "{fault:?}: {out:?}"
+            );
+            if failed {
+                let why = format!("{}: Input/output error", tool.display());
+                assert!(text(&out.stderr).contains(&why), "{fault:?}: {out:?}");
+                host.top(&LEAVE, 0);
+            }
+            assert!(has_left(&host), "{fault:?}");
+            if !met(&out) {
+                // One look comes ahead of the first change, and one at the turn of this place.
+                assert!(turn > 2);
+                break;
+            }
+        }
+    }
+}
+
+/// The program's other name is gone. Rejects a call that gives other places back ahead of the error, and one that no directory there lets end.
+#[test]
+fn a_program_that_is_closed_and_has_no_other_name_holds_a_leave_up_and_a_directory_does_not() {
+    for (words, closed, had) in [
+        (&LEAVE[..], true, true),
+        (&["remove"], true, true),
+        (&LEAVE, true, false),
+        (&LEAVE, false, true),
+    ] {
+        let host = three_ways_in();
+        let tool = host.dir.join("work/tool");
+        fs::remove_file(tool.with_file_name("tool.own")).unwrap();
+        fs::remove_file(&tool).unwrap();
+        if closed {
+            script(&tool, "echo mine");
+            fs::set_permissions(&tool, Permissions::from_mode(0o111)).unwrap();
+        }
+        if !had {
+            // The campaign had no program there ahead of the store, so there is nothing to compare this one with.
+            let record = host.dir.join("store/joins/made.tool.json");
+            change(&record, |laid| {
+                laid["programs"][tool.to_str().unwrap()]["sum"] = "".into()
+            });
+        } else if closed {
+            let said = host.top(words, 1);
+            let why = format!("{}: Permission denied", tool.display());
+            assert!(said.contains(&why), "{words:?}: {said}");
+            assert_eq!(starts(&host.dir.join("work/also")), "release one x");
+            assert!(host.dir.join("aside/kit/bin/tool").exists());
+            fs::set_permissions(&tool, Permissions::from_mode(0o755)).unwrap();
+        } else {
+            fs::create_dir(&tool).unwrap();
+        }
+        let before = tool.symlink_metadata().unwrap().ino();
+        let said = host.top(words, 0);
+        let line = format!("{} was changed by hand and stays", tool.display());
+        assert!(said.contains(&line), "{words:?}: {said}");
+        assert_eq!(tool.symlink_metadata().unwrap().ino(), before);
+        assert_eq!(starts(&host.dir.join("work/also")), "own x");
+    }
+}
+
 /// Rejects a `leave` that ends well and does not say where the program of a changed launcher is.
 #[test]
 fn a_leave_names_the_program_of_a_changed_launcher_where_one_look_at_it_fails() {
@@ -1097,16 +1184,29 @@ fn a_leave_without_a_release_ends_where_a_look_behind_its_cleanup_fails() {
     for (dir, errors, status) in [
         ("releases", "0,5", 0),
         ("trash", "0,5", 0),
+        ("registry", "0,5", 0),
+        ("registry", "2", 0),
+        ("registry/tool", "2", 0),
         ("subscriptions", "5", 1),
     ] {
         let host = Host::bare();
         host.own("own");
         host.join_file("made", "v1", &json!({"says": "says"}));
+        // Without a link no tree of this join has a time to stay.
+        change(&host.dir.join("made.json"), |join| {
+            join["links"] = json!([])
+        });
         host.top(&["setup", &host.path("channel.json")], 0);
         host.top(&["join", &host.path("made.json")], 0);
         let store = host.dir.join("store/store/made.tool");
+        // A release that arrived and was not installed.
+        let tree = store.join("registry/tool").join("5".repeat(64));
+        if errors == "2" {
+            directory(&tree).unwrap();
+        }
         let open = format!("OPEN={}", store.join(dir).display());
         let out = faulty(&[open, format!("ERRORS={errors}")], &host, &LEAVE);
+        assert_eq!(tree.exists(), errors == "2", "{dir} {errors}: {out:?}");
         assert!(met(&out), "{dir}: {out:?}");
         assert_eq!(out.status.code(), Some(status), "{dir}: {out:?}");
         assert_eq!(starts(&host.dir.join("work/tool")), "own x");

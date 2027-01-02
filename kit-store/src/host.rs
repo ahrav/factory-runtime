@@ -928,8 +928,8 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     let cleaned = crate::deployment::clean(&store, &BTreeMap::new(), keep).at(store.display())?;
     let mut kept = cleaned.kept;
     if kept.is_empty() && crate::deployment::holds_trees(&store) {
-        let why = "the cleanup did not find each tree there, and the next one looks again";
-        kept.insert("releases".into(), why.into());
+        let why = "the cleanup did not find it, and the next one looks again";
+        kept.insert("a tree".into(), why.into());
     }
     if kept.is_empty() {
         files::remove(&store)?;

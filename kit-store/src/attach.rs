@@ -527,6 +527,14 @@ fn reads(path: &Path, text: &str) -> Res<bool> {
     Ok(same == Some(true))
 }
 
+fn has_sum(path: &Path, sum: &str) -> Res<bool> {
+    let same = look(path, || {
+        let file = !sum.is_empty() && path.metadata()?.is_file();
+        Ok(file && sha256(fs::File::open(path)?)?.1 == sum)
+    })?;
+    Ok(same == Some(true))
+}
+
 /// Returns `true` when `held.file` has an entry and `reads` reports a mismatch with `held.text`, including for a dangling symlink.
 fn differs(held: &Unit) -> Res<bool> {
     let stands = look(&held.file, || held.file.symlink_metadata())?.is_some();
@@ -549,8 +557,13 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
         differs(held)?;
     }
     for (path, held) in &laid.programs {
-        let own = look(&held.own, || held.own.metadata())?;
-        if reads(path, &held.text)? && own.is_none() && !held.is_alone() {
+        let lost = look(&held.own, || held.own.metadata())?.is_none();
+        let launcher = reads(path, &held.text)?;
+        if lost && !launcher {
+            // An error from `has_sum` aborts `leave` or `remove` before either command modifies any files of this join.
+            has_sum(path, &held.sum)?;
+        }
+        if lost && launcher && !held.is_alone() {
             return Err(format!(
                 "{} is lost, so {} would start nothing without the store. Lay the campaign's \
                  program there, by name {}, and leave again",
@@ -591,7 +604,12 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     }
     let mut behind = Vec::new();
     for (path, held) in &laid.programs {
-        let stands = look(&held.own, || held.own.metadata())?.is_some();
+        let file = |at: &Path| {
+            let seen = look(at, || at.metadata())?;
+            Ok::<_, String>(seen.map(|seen| (seen.dev(), seen.ino())))
+        };
+        let own = file(&held.own)?;
+        let stands = own.is_some();
         let launcher = reads(path, &held.text)?;
         let link = look(path, || fs::read_link(path))?;
         // The campaign's program stays with its records, or beside the place where it was.
@@ -626,9 +644,9 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
             fs::hard_link(&held.own, &new).at(new.display())?;
             fs::rename(&new, path).at(path.display())?;
             behind.push(&held.own);
-        } else if link.is_none() && same(&held.own, path) {
+        } else if link.is_none() && stands && own == file(path)? {
             behind.push(&held.own);
-        } else if stands || !sum(path).is_ok_and(|now| now == held.sum) {
+        } else if stands || !has_sum(path, &held.sum)? {
             said.push(format!("{} was changed by hand and stays", path.display()));
             // When `link` is present, `held.own` stays in place because the campaign's link may resolve to it.
             let to = aside(kept.filter(|_| link.is_none()))?;
