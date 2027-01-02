@@ -822,3 +822,17 @@ fn a_look_without_news_writes_nothing() {
     world.well(&["pass"]);
     assert_eq!(number(), before);
 }
+
+#[test]
+fn a_kit_under_trial_that_shuts_out_its_own_login_is_made_anew() {
+    let world = World::new();
+    let commit = world.change("two");
+    world.write("tests", "exit 75");
+    world.well(&["pass"]);
+    let shut = std::os::unix::fs::PermissionsExt::from_mode(0o555);
+    let bin = world.at(&world.run_file(2, &commit, "tree/bin"));
+    std::fs::set_permissions(bin, shut).unwrap();
+    world.remove("tests");
+    world.well(&["pass"]);
+    assert_eq!(world.state()["passed"]["version"], "0.3.2");
+}

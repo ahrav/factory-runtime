@@ -204,7 +204,7 @@ impl Head {
             at: rfc3339(SystemTime::now()),
             why: clip(&format!("{over}{why}{harms}{earlier}"), REASON),
         };
-        let word = frozen.sentence();
+        let word = format!("{}. {}", frozen.sentence(), frozen.keepers());
         self.frozen = Some(frozen);
         word
     }
@@ -490,6 +490,32 @@ impl Frozen {
         !self.kits.contains(ALL)
             && self.kits.contains(kit)
             && harms.any(|harm| self.kits.contains(&mark_of(harm)))
+    }
+
+    /// The roles that end this freeze, and the calls that do.
+    fn keepers(&self) -> String {
+        let mut kits = self.kits.iter().filter(|kit| !is_mark(kit)).peekable();
+        let what = match kits.peek() {
+            Some(_) => "freeze",
+            None => "harm",
+        };
+        let own = kits.any(|kit| !self.by_harm(kit));
+        let own = match (self.is_over(), own) {
+            (true, _) => Some("finds who wrote the head by the other key, ends that access to the channel, and calls `lift` behind the check by two roles"),
+            (_, own) => own.then_some("calls `lift` where its reason holds no more"),
+        };
+        let harms = self.harms().map(|(kit, n)| {
+            let back = match kit {
+                SELF => "",
+                _ => ", by `go-back` at each campaign that it hits",
+            };
+            format!("ends the harm of {kit} release {n} by a cure{back}, or by `lift` with --right WHY where that release is right")
+        });
+        let acts = own.map(str::to_owned).into_iter().chain(harms);
+        format!(
+            "No hour ends this {what}. The keeper of the channel looks at it each day, or the second keeper where that one is absent, and {}",
+            acts.collect::<Vec<_>>().join(", and ")
+        )
     }
 
     /// Why KIT waits under it. An hour ends no harm, so whoever reads this has to know the call that does.
@@ -2830,6 +2856,9 @@ fn step(
     let source = &channel.source;
     let room = crowded(&head, &waiting);
     said.extend(room.map(|line| format!("{source}: {line}")));
+    head.settle();
+    let next = head.frozen.as_ref().map(Frozen::keepers);
+    said.extend(next.map(|line| format!("{source}: {line}")));
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
     if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
         sign(channel, key, &mut head, over, scratch)?;
@@ -3422,6 +3451,11 @@ fn stop_one(
                 .collect();
             let waits = row.sealed().map(|sealed| sealed.release.generation);
             let frozen = head.hold_harm(kit, of, why);
+            let next = head.frozen.as_ref().map(Frozen::keepers);
+            let one = match kit {
+                SELF => "",
+                _ => "at one campaign by `go-back` at that host, and everywhere ",
+            };
             let trials = trials.join(" and release ");
             let alone = head
                 .freeze_of(kit)
@@ -3441,10 +3475,10 @@ fn stop_one(
             };
             sign(channel, key, &mut head, over, scratch)?;
             return Err(format!(
-                "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends at one \
-                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift` with the name of the kit{trials}. Whoever \
-                 called this finishes it within the day",
-                frozen
+                "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends {one}by a cure, \
+                 which `ship` takes behind a `lift` with the name of the kit{trials}. Whoever called this finishes it within the day. {}",
+                frozen,
+                next.unwrap_or_default()
             ));
         };
         // The release behind it goes on as what it was, with its own manifest.
@@ -3730,6 +3764,7 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
 /// What is in force in each channel and what each release on trial waits for, in sentences.
 pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let all = look_at_all(channels, scratch);
+    let settled = rows(&all);
     let (open, mut said) = back::half(channels, &all, None, scratch);
     said.extend(direct::pairs(&heads(channels, &all), scratch));
     said.extend(direct::met(channels, &all, None, scratch));
@@ -3777,6 +3812,7 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                 None => start,
             };
             said.push(format!("  {sentence}"));
+            said.push(format!("  {}", frozen.keepers()));
         }
         let stays = seen
             .iter()
@@ -3827,6 +3863,14 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                         then.join(" / ")
                     }
                 ));
+                let mut mine = settled.iter().filter(|row| row.at == at && row.kit == kit);
+                let mine = mine.find(|row| row.staged.release.generation == release);
+                if mine.and_then(Judged::kind) == Some(Kind::Unknown) {
+                    said.push(format!(
+                        "  {kit} release {release} waits for `unknown`, since no rule fits the reason. The keeper of the channel reads that and gives it to the \
+                         one whom it names, or the second keeper does where that one is absent"
+                    ));
+                }
                 if let Some(why) = stuck(staged, &judged).filter(|_| !then.is_empty()) {
                     said.push(format!(
                         "  FAULT of ours: {kit} release {release} has not gone on from {} since {}, so no host behind it \

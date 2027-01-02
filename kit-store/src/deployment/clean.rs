@@ -443,10 +443,15 @@ fn looked(
         fs::set_permissions(&path, Permissions::from_mode(0o700))?;
         fs::rename(&path, &aside)?;
         // A process that took the path between the first look and the rename gets it back.
-        if held.is_some() && running()?.is_none_or(|used| used.contains(&digest)) {
+        let why = match held.is_some().then(running).transpose()? {
+            Some(None) => Some(ASLEEP),
+            Some(Some(used)) => used.contains(&digest).then_some("a process refers to it"),
+            None => None,
+        };
+        if let Some(why) = why {
             fs::rename(&aside, &path)?;
             fs::set_permissions(&path, Permissions::from_mode(0o500))?;
-            done.kept.insert(shown, "a process refers to it".into());
+            done.kept.insert(shown, why.into());
             continue;
         }
         remove_tree(&aside)?;
@@ -543,15 +548,24 @@ mod tests {
         assert_eq!(done.kept.values().filter(|why| *why == ASLEEP).count(), 2);
         assert!(tree.exists() && left.exists() && done.removed.is_empty());
         // A process can take a path between the look and the rename, and then not answer.
-        let looks = std::cell::Cell::new(0);
+        let renamed = std::cell::Cell::new(false);
         let once = || {
-            looks.set(looks.get() + 1);
-            Ok((looks.get() == 1).then(BTreeSet::new))
+            renamed.set(!tree.exists());
+            Ok((!renamed.get()).then(BTreeSet::new))
         };
-        clean_by(&root, &none, keep, &once).unwrap();
-        assert!(tree.exists());
+        // A program that another test starts in this moment holds the lock of an earlier call until its own start.
+        for _ in 0..100 {
+            let done = clean_by(&root, &none, keep, &once).unwrap();
+            assert!(tree.exists());
+            if renamed.get() {
+                let kept = done.kept.get(&format!("releases/{}", "7".repeat(64)));
+                assert_eq!(kept.map(String::as_str), Some(ASLEEP));
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(renamed.get());
         fs::create_dir_all(&left).unwrap();
-        // A program that another test starts in this moment holds the lock of the first call until its own start.
         for _ in 0..100 {
             clean_by(&root, &none, keep, &|| Ok(Some(BTreeSet::new()))).unwrap();
             if !tree.exists() && !left.exists() {

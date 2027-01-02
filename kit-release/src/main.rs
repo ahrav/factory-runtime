@@ -123,7 +123,7 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     // A call that was cut off can have left a part of them.
     let to = place.programs(&live);
     files::clear(&to)?;
-    files::make_dirs(&config.state, &to)?;
+    files::make_kit_dir(&config.state, &to)?;
     let mut sums = BTreeMap::new();
     for processor in &names {
         let name = format!("kit-store-{processor}");

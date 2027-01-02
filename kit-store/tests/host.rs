@@ -38,8 +38,12 @@ mod facts;
 mod gate;
 #[path = "host/hosted.rs"]
 mod hosted;
+#[path = "host/hours.rs"]
+mod hours;
 #[path = "host/installs.rs"]
 mod installs;
+#[path = "host/keepers.rs"]
+mod keepers;
 #[path = "host/lapse.rs"]
 mod lapse;
 #[path = "host/limits.rs"]
@@ -52,6 +56,8 @@ mod lost;
 mod never;
 #[path = "host/once.rs"]
 mod once;
+#[path = "host/outlives.rs"]
+mod outlives;
 #[path = "host/owed.rs"]
 mod owed;
 #[path = "host/party.rs"]
@@ -3293,6 +3299,57 @@ fn a_test_that_cannot_start_refuses_a_lay_and_a_long_wait_is_a_fault() {
         said.contains("in whole/camp: release 3 has waited"),
         "{said}"
     );
+}
+
+/// What a release needs of its host can come later than the release. Rejects a lay ahead of it, in a join that knows no such test too, a release
+/// that stays out behind it, and a test of the campaign that is passed over.
+#[test]
+fn a_release_waits_for_its_own_test_of_the_moment_in_every_join() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    let has = whole.host.dir.join("has");
+    let needs = |body: &str, text: &str| {
+        let tree = whole.made(&[("LEAD.md", text), tick]);
+        script(&tree.join(".kit/ready"), body);
+        whole.ship_tree(&tree, &[]);
+    };
+    let asks = format!(
+        "[ -e {} ] && exit; echo keeps $CAMPAIGN $(cat LEAD.md) by $(cat $TREE/LEAD.md); exit 1",
+        has.display()
+    );
+    needs(&asks, "read two\n");
+    whole.host.pass();
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    change(&record, |held| {
+        held["refusal"]["since"] = ago(48 * 60).into()
+    });
+    let said = whole.host.pass();
+    assert!(
+        said.contains("keeps whole read this by read two") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    fs::write(&has, "").unwrap();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2") && !said.contains(".kit/ready"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    // The campaign's own test is asked as well, and the release's one goes first.
+    whole.test("ready", "echo the campaign is at work; exit 1");
+    needs(&asks, "read three\n");
+    let said = whole.host.pass();
+    assert!(said.contains("the campaign is at work"), "{said}");
+    fs::remove_file(&has).unwrap();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("keeps whole read two by read three"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
 }
 
 /// The lay has waited for two days. Rejects a fault for a wait that the driver chose, and silence on every other one.
@@ -8008,7 +8065,8 @@ fn a_release_whose_file_the_campaign_changed_too_waits_with_a_patch_and_the_laid
     whole.renew(&[("diff", whole.host.path("notes").into())]);
     let said = whole.host.pass();
     assert!(
-        said.contains("both changed a. What it changes stands in"),
+        said.contains("both changed a. It lapses at 20")
+            && said.contains(". What it changes stands in"),
         "{said}"
     );
     let patch = whole.patch("release-4");

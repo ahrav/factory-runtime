@@ -70,6 +70,8 @@ impl Road<'_> {
                 // The call that shipped it changed nothing, and it is on no host. It stays here like one that was taken back.
                 _ => {
                     self.tell("Its keeper took it back ahead of its shipment, and no host has it");
+                    let commit = self.candidate().release.commit.clone();
+                    self.state.rejected.insert(commit);
                     (self.state.now, self.state.passed) = (None, None);
                     self.state.held = true;
                     self.save()?;
@@ -165,7 +167,7 @@ impl Road<'_> {
         ));
         let copies = self.copies(release)?;
         clear(&part)?;
-        files::make_dirs(&self.config.state, &part)?;
+        files::make_kit_dir(&self.config.state, &part)?;
         for (copy, name, sum) in copies {
             files::copy_program(&copy, &part.join(name), &sum)?;
         }
@@ -181,7 +183,7 @@ impl Road<'_> {
             return Ok(());
         }
         let tree = self.dir(&now.release).join("tree");
-        files::make_dirs(&self.config.state, &tree)?;
+        files::make_kit_dir(&self.config.state, &tree)?;
         self.mend(&now.release, &tree.join("bin"))?;
         for more in files::names(&tree)?.iter().filter(|name| *name != "bin") {
             clear(&tree.join(more))?;
@@ -237,6 +239,15 @@ impl Road<'_> {
         let commits = Commits::new(self.config, self.place);
         let release = self.candidate().release.clone();
         commits.fetch()?;
+        if self.rejected(&commits, &release.commit)? {
+            say(&format!(
+                "{} was taken back before, and `main` has a later commit now",
+                release.version
+            ));
+            (self.state.now, self.state.passed) = (None, None);
+            self.save()?;
+            return Ok(Next::Rest);
+        }
         if self.state.gave_way < GIVES_WAY && commits.on_line(&release.commit)? {
             if let Some(newest) = commits.first_green(&commits.since(&release.commit)?)? {
                 if commits.changes_program(&release.commit, &newest)? {
@@ -451,6 +462,7 @@ impl Road<'_> {
         let state = &mut self.state;
         // The release at hand kept every other one away until here.
         (state.passed, state.held) = (None, true);
+        state.rejected.insert(now.release.commit.clone());
         if state.live != now.release {
             return self.forget(Some(now.release));
         }

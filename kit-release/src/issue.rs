@@ -13,7 +13,7 @@ const END: &str = "\n<sub>Written by the program `kit-release` under the shared 
 const RISK: &str = "\n\n## How it goes on\n\nThe session that keeps `kit-store` finds the cause. Behind a build or a trial that failed the hosts keep the \
 release that they have. The next green commit that changes the program is built and tried by itself, and the same commit once more behind six hours. \
 Behind a release that was taken back nothing is built or shipped while this issue is open. The release that goes well closes the issue. Close it with \
-the cure, or by hand to have the same commit tried again.\n\n## Risk\n\n\
+the cure, or by hand to have the same commit tried again where `main` has no later one.\n\n## Risk\n\n\
 - **The behavior at risk:** changes of `kit-store` wait in `main`.\n\
 - **A plausible failure:** nobody cures the cause, and each later change waits behind it.\n\
 - **The independent check:** the same steps on the next green commit.\n\

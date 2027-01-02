@@ -6,7 +6,7 @@ use crate::channel::{make_key, Channel, Shipment};
 use crate::deployment::{self, bundle, Subscription};
 use crate::files::{self, At, Res};
 use crate::head::Plan;
-use crate::host::{remove, setup, Config, Top, HOST};
+use crate::host::{remove, setup, Config, Left, Top, HOST};
 use crate::pass::{pass, told, State, STEP};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -128,6 +128,14 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
 
 fn expect(ok: bool, what: &str) -> Res<()> {
     ok.then_some(()).ok_or_else(|| format!("self-test: {what}"))
+}
+
+/// True where a process that does not answer is all that keeps the trees in LEFT.
+fn asleep(left: &Left) -> bool {
+    left.unseen.is_empty()
+        && left.faults.is_empty()
+        && !left.kept.is_empty()
+        && left.kept.values().all(|why| why == deployment::ASLEEP)
 }
 
 /// Takes a made campaign through the whole cycle in the new directory DIR, with no unit: a first
@@ -254,25 +262,60 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         .count();
     let state = State::of(&top);
     // A process of this host that does not answer keeps each cleanup from its removals, and says nothing on this program.
-    let asleep = state.kept.values().any(|why| why == deployment::ASLEEP);
+    let kept_here = state.kept.values().any(|why| why == deployment::ASLEEP);
     expect(
-        kept < 4 || asleep,
+        kept < 4 || kept_here,
         "the cleanup removes a release that nothing needs",
     )?;
     expect(
         state.faults.is_empty(),
         &format!("no fault stands: {:?}", state.faults),
     )?;
-    remove(&top)?.1.map_or(Ok(()), Err)?;
+    let (_, stays, left) = remove(&top)?;
+    // Such a process keeps the trees from the removal too.
+    let waits = stays.is_some() && asleep(&left);
+    stays.filter(|_| !waits).map_or(Ok(()), Err)?;
     expect(
         started()? == "own x",
         "the campaign starts its own program behind the removal",
     )?;
-    expect(!top.path().exists(), "the removal leaves no directory")?;
+    expect(
+        waits || !top.path().exists(),
+        "the removal leaves no directory",
+    )?;
     expect(
         me.metadata()
             .is_ok_and(|m| m.permissions().mode() & 0o100 != 0),
         "this program stands",
     )?;
     files::remove(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rejects a self-test that fails for a process of another job, and one that passes over any other reason.
+    #[test]
+    fn a_process_that_does_not_answer_is_no_fault_of_the_program() {
+        let left = |why: &[&str]| Left {
+            kept: why
+                .iter()
+                .map(|w| ((*w).to_owned(), (*w).to_owned()))
+                .collect(),
+            ..Left::default()
+        };
+        assert!(asleep(&left(&[deployment::ASLEEP])));
+        assert!(!asleep(&left(&[])));
+        assert!(!asleep(&left(&[
+            deployment::ASLEEP,
+            "a process refers to it"
+        ])));
+        let mut fault = left(&[deployment::ASLEEP]);
+        fault.faults.push("a store does not read".into());
+        assert!(!asleep(&fault));
+        let mut unseen = left(&[deployment::ASLEEP]);
+        unseen.unseen.insert("made/tool".into(), "no right".into());
+        assert!(!asleep(&unseen));
+    }
 }
