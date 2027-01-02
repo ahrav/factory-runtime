@@ -46,6 +46,8 @@ pub const META: &str = ".kit/";
 /// A release whose file of this name holds a campaign's name is that campaign's own directory as the
 /// publisher read it. What differs there at its first lay is the campaign's later change.
 const AS_STANDS: &str = ".kit/as-stands";
+/// The release's own test of the moment. Each join with a `tree` asks it ahead of its own `ready`.
+const OWN_READY: &str = ".kit/ready";
 /// The words a status gives of a list of files.
 pub const NAMED: usize = 5;
 /// The record keeps the first 2,000 Unicode scalar values of `why`.
@@ -1451,13 +1453,17 @@ pub fn lay(
             let now = now.filter(|now| (first || last.is_some()) && !now.closed());
             now.is_some_and(|now| earlier.holds(path, now))
         };
+        // A list that `renew` made of the others goes back with them.
+        let follows = matches!(own, Own::Back) && join.renewed.contains(path);
+        let before = held.own.get(path).filter(|_| !follows);
+        // `carry` let the file by for the text that the campaign had set by hand, and the campaign has its own change there again.
+        let again = matches!(own, Own::Back) && before.is_some();
         if as_stands {
             kept.insert(path.clone(), now);
+        } else if again && now.as_ref() == old {
+            both.insert(path.clone(), now);
         } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
-            // A list that `renew` made of the others goes back with them.
-            let follows = matches!(own, Own::Back) && join.renewed.contains(path);
-            let mut before = held.own.get(path).filter(|_| !follows).into_iter();
-            if before.any(|before| back(before.as_ref(), to, now.as_ref())) {
+            if before.is_some_and(|before| back(before.as_ref(), to, now.as_ref())) {
                 dropped.push(path.clone());
             }
             steps.push(Step {
@@ -1595,10 +1601,16 @@ pub fn lay(
         return Ok(Lay::Waits(why));
     }
     let ready = || -> Res<Option<String>> {
-        if join.ready.is_none() || steps.is_empty() {
+        if steps.is_empty() {
             return Ok(None);
         }
-        let ready = checks.join("ready");
+        let brought = tree.join(OWN_READY);
+        let brought = files::seen(&brought)?.map(|_| brought);
+        let joined = join.ready.as_ref().map(|_| checks.join("ready"));
+        let tests: Vec<_> = brought.into_iter().chain(joined).collect();
+        if tests.is_empty() {
+            return Ok(None);
+        }
         let changed = top.scratch().join("changes");
         files::write(&changed, (paths.join("\n") + "\n").as_bytes(), 0o600)?;
         let (program, rest) = (top.program(), words::rested(top, join, number / STEP));
@@ -1607,12 +1619,17 @@ pub fn lay(
             ("KIT_STORE", &*program),
             ("KIT_STORE_TOP", &*own),
             ("CHANGES", &*changed),
+            ("CAMPAIGN", Path::new(&join.campaign)),
         ];
         more.extend(rest.as_deref().map(|file| ("REST", file)));
         let to = (tree, number, "");
         let most = (&*top.scratch(), READY, LINES);
-        let asked = ask_with(&ready, dir, to, diff, most, &more)?;
-        Ok(asked.err().or_else(said))
+        for test in &tests {
+            if let Err(why) = ask_with(test, dir, to, diff, most, &more)? {
+                return Ok(Some(why));
+            }
+        }
+        Ok(said())
     };
     if let Some(why) = ready()? {
         return Ok(Lay::Waits(why));
@@ -2055,15 +2072,19 @@ pub fn complete(top: &Top, join: &Join, release: &Path, joined: bool, tree: &Pat
 /// the release does not state that it holds. BEFORE are the trees of the earlier revisions that it
 /// does. Path by path, a file that the campaign changed and the release left as it was stays the
 /// campaign's. The answer is whether TREE changed, or the files that both changed.
+///
+/// PASSED is for a way back to TREE: the trees that each trial between TREE and NOW began and ended with, the last one first. BEFORE is
+/// what the trial of NOW began with, and that one holds the campaign's changes of those trials already.
 pub fn carry(
     top: &Top,
     join: &Join,
     tree: &Path,
     now: &Path,
     before: &[PathBuf],
+    passed: Option<&[(PathBuf, PathBuf)]>,
 ) -> Res<Result<bool, Vec<String>>> {
-    let (new, own) = (whole(tree)?, whole(now)?);
-    let held = record(top, join)?.unwrap_or_default();
+    let (new, mut own) = (whole(tree)?, whole(now)?);
+    let mut held = record(top, join)?.unwrap_or_default();
     let open = Open::of(join, &held);
     let shut = |path: &str| join.tree.as_ref().is_some_and(|dir| open.shuts(dir, path));
     let differ = |base: &BTreeMap<String, Entry>| {
@@ -2079,13 +2100,65 @@ pub fn carry(
         .collect::<Res<Vec<_>>>()?;
     // The release was made from the one that it is nearest to.
     bases.sort_by_key(differ);
-    let base = match bases.into_iter().next() {
+    let mut base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
         None => origin(own.clone(), held.own.clone()),
     };
+    // Each file counts as the campaign left it last, and is held against what stood there ahead of its first change. A change that a later release
+    // of these wrote over goes along where TREE has the text that it was made in, and holds nothing up where it has another one.
+    let (mut lasts, mut goes, mut out) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    let (first, mut next) = (base.clone(), base.clone());
+    for (began, left) in passed.into_iter().flatten() {
+        let (was, had) = (whole(began)?, whole(left)?);
+        let mut changed = beside(&was, &had);
+        // Where the change in hand was made from the text that TREE has, no earlier one counts.
+        changed.retain(|path, _| base.get(path) != new.get(path) && !join.renewed.contains(path));
+        for (path, was) in &changed {
+            // The last trial that changed the file alone has its text, and only where a release took that in and nobody changed it since.
+            let (now, then) = (own.get(path), next.get(path));
+            let stands = now != first.get(path) || now == was.as_ref();
+            // A release that has the text from ahead of the change is laid once the campaign took its change out. What a later one has is no text of
+            // the campaign.
+            if !stands && then == was.as_ref() && !lasts.contains_key(path) {
+                out.insert(path.clone());
+            }
+            let last = (!stands).then(|| (had.get(path).cloned(), left));
+            lasts.entry(path.clone()).or_insert(last);
+        }
+        changed.retain(|path, was| {
+            let fits = base.get(path) == next.get(path) || new.get(path) == was.as_ref();
+            fits && !out.contains(path)
+        });
+        next = was;
+        goes.extend(changed.keys().cloned());
+        base = origin(base, changed);
+    }
+    let lasts = lasts.into_iter().filter(|(path, _)| goes.contains(path));
+    let lasts: BTreeMap<_, _> = lasts
+        .filter_map(|(path, last)| Some((path, last?)))
+        .collect();
+    own = origin(
+        own,
+        lasts
+            .iter()
+            .map(|(path, (text, _))| (path.clone(), text.clone()))
+            .collect(),
+    );
+    if passed.is_some() {
+        // No trial here tells when the campaign changed these, so the text of the release that the directory holds counts.
+        let mut untold = held.own.clone();
+        untold.retain(|path, _| own.get(path) == base.get(path) && !join.renewed.contains(path));
+        base = origin(base, untold);
+    }
+    // The campaign set the file to the text of TREE by its own hand, so the lay of this way back leaves it as it stands.
+    let by_hand = |path: &String| {
+        let (now, to) = (held.changed.get(path), new.get(path));
+        let absent = || (join.tree.as_ref()).is_some_and(|dir| !files::stands(&dir.join(path)));
+        passed.is_some() && now.is_some_and(|now| now.as_ref() == to && (to.is_some() || absent()))
+    };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
-    let (mut mine, mut both) = (Vec::new(), Vec::new());
+    let (mut mine, mut both, mut given) = (Vec::new(), Vec::new(), BTreeMap::new());
     for path in paths {
         let (now, was, to) = (own.get(path), base.get(path), new.get(path));
         if now == was || now == to || shut(path) {
@@ -2096,7 +2169,9 @@ pub fn carry(
         if laid && to.is_none() && was.is_some() && !held.made.contains(path) {
             continue;
         }
-        if to == was {
+        if by_hand(path) {
+            given.insert(path.clone(), was.cloned());
+        } else if to == was {
             mine.push((path, now));
         } else if !join.renewed.contains(path) {
             both.push(path.clone());
@@ -2122,6 +2197,12 @@ pub fn carry(
     if !both.is_empty() {
         return Ok(Err(both));
     }
+    if !given.is_empty() {
+        // The lay can come hours later. Where the campaign has taken its change up again by then, the lay knows it by this.
+        given.append(&mut held.own);
+        held.own = given;
+        files::save(&places(top, join).record, &held)?;
+    }
     if mine.is_empty() {
         return Ok(Ok(false));
     }
@@ -2136,7 +2217,8 @@ pub fn carry(
                     clear(CWD, &to).at(path)?;
                 }
                 files::directory(to.parent().unwrap_or(tree))?;
-                let bytes = fs::read(now.join(path)).at(path)?;
+                let from = lasts.get(path).map_or(now, |(_, left)| left);
+                let bytes = fs::read(from.join(path)).at(path)?;
                 files::write(&to, &bytes, if *program { 0o755 } else { 0o644 })?;
             }
         }
@@ -2190,7 +2272,7 @@ pub fn shown(open: &Open, dir: &Path, path: &str, held: bool) -> Shown {
 
 pub fn unlaid(tree: &Path) -> Res<Vec<String>> {
     let mut names: Vec<_> = kit(tree)?.into_keys().collect();
-    names.retain(|name| name != AS_STANDS);
+    names.retain(|name| ![AS_STANDS, OWN_READY].contains(&name.as_str()));
     Ok(names)
 }
 

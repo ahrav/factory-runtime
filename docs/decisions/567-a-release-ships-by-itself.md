@@ -5,7 +5,8 @@ host. The stages are those of `kit-store`: one host first. No session gives a wo
 
 - **A bad look is one of four statuses.** Any other end of `look` says nothing. So a script that breaks, or a host that is away, takes back no sound release.
 - **A release that was taken back holds every later one until its issue is closed.** A later merge can still have the fault, and no program can tell. A pull
-  request with the cure closes the issue by its text, so the ordinary cure needs no other act. A build or a trial that failed holds nothing: no host
+  request with the cure closes the issue by its text, so the ordinary cure needs no other act. The checks of the cure still run then. So the release that was
+  taken back, or one ahead of it, is not tried again while `main` has a later commit: the next one is a later commit that is green. A build or a trial that failed holds nothing: no host
   had it.
 - **A tried release gives way to a newer green one, twice in a row at the most.** A shipment takes about six hours, so the older one would hold the newer
   one up for that long. Without the bound, a day with many merges would ship nothing.

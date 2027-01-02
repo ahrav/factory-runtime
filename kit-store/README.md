@@ -98,6 +98,7 @@ store and set the host up anew. The new store knows nothing of the former one:
 | `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
 | `check_seconds` | How much work all checks of one release may take together, 1 to 600 seconds. 45 where the join says nothing. See "Checks that run out of time". |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
+| `.kit/ready` of a release | The release's own test of the moment, for what it needs of its host, such as another kit at some version. Every join with `tree` asks it ahead of its own `ready`, also one that was made before the release and one without `ready`. It starts as `ready` does, with `CAMPAIGN` beside the other words, its last line reads the same way, and a release without the file is asked for nothing. A build from before this field passes over the file, so a host needs this build first. |
 | the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. `never REASON`: the campaign refuses this release for good. That is no fault either, and a later release takes the place of a way back that is refused so. A wait of each of these lapses three days on ("A release that nobody answers lapses"). Behind an output of 1,900 characters or more, `never` can count as any other last line. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
 | `go_minutes` | How old a go file may be. No limit by default. |
@@ -308,8 +309,25 @@ A fault can show at real work alone, once the release has passed its last stage.
 stood ahead of it is in force again in the same head, and each host goes back at its next pass, with what its campaign changed since. A new
 host gets the earlier one. `freeze` alone ends no such harm, since each host goes on with what it has.
 
-**A second `stop` behind the first can lose a campaign's repair of the earlier release,** if the host no longer has that revision as its rollback
-target. A host that still has it as its target restores the repaired tree.
+**A way back takes along what the campaign changed on each trial that it passes over,** also where a later release had taken that change in. So a
+`stop` of release 2 and one of release 3 leave the campaign on release 1 with its change, in either order and also where its host was away in
+between. A change that it took out again stays out. Where release 1 has another text of the file than the release that the campaign changed it in,
+the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file. The last change counts for this. So a campaign that changed
+the file again, in a release that had the text of release 1, goes back with that last change.
+
+**A file that the campaign set by hand to the text and the mode of release 1 holds no way back,** also without a `revise`.
+
+The host learns these changes from the trees that it keeps of each trial with a change of the campaign. Where one of them does not read, the way back
+waits, `status` names its path, and the next pass tries again. Where no copy of it is as it was, the way back goes on without it, and `status` names the
+release of that trial: look at the campaign's files then. The channel keeps each revision. Remove a tree that never reads again, and the way back goes
+on in the same way. A trial without a change holds no way back by its tree.
+
+**A host remembers a refused way back for ten minutes at most,** and then judges it anew by the files and the trees that are there. So the wait can
+outlast its cause by ten minutes, whatever that was. A `revise` of the campaign ends it at once.
+
+**A second `stop` can still lose a repair of an earlier release.** A campaign repairs release 1. Release 2 includes the repair and comes to stand, and
+release 3 takes its place later. A `stop` of 3 and a `stop` of 2 then lead to release 1 as it was shipped, since the host has the tree of release 2
+alone. `stop` and `status` say nothing of the loss. The channel keeps the revision, so look there ahead of the second `stop`.
 
 Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
 changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
@@ -1559,7 +1577,7 @@ forgets which files came in off the list. Behind a return to this build each of 
 list ahead of the next release.
 
 Files below `.kit/` are for the store: no lay takes them. `status` names those of the last release that passed, all but
-`.kit/as-stands`.
+`.kit/as-stands` and `.kit/ready`.
 
 ## Cleanup
 
@@ -1569,7 +1587,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
   campaign's directory holds;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment. A process that does not answer within
-  three seconds keeps each release here until the next pass, since nobody then knows what it reads;
+  three seconds keeps each release here until the next pass, since nobody then knows what it reads. The self-test of a new program of the
+  store passes over what such a process keeps;
 - it ran here on trial, and a stop of a later one can lead back to it;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
@@ -1577,7 +1596,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 
 The last eight bound the disk: each revision of a campaign is a whole tree. They do not count a release that ran here on
 trial, since each stop leads back by one of them, and none of those may be missing. All of these go into the count once the release in use
-stands and no later one waits here. They do not count for a join with
+stands and no later one waits here. Where the campaign changed a file on one of them, they stay until the next release comes, since a `stop` of the
+one in use takes that change along. They do not count for a join with
 `links`, whose trees all stay for the seven days, nor for one that was left with `links` and stands again
 without them, for seven days behind that leave.
 

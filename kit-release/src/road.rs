@@ -144,6 +144,11 @@ impl Road<'_> {
         let Some(commit) = commits.first_green(&line)? else {
             return Ok(());
         };
+        // The issue of a release that was taken back closes as its cure lands, and the checks of the cure still run then.
+        if self.rejected(&commits, &commit)? {
+            say("a release was taken back, and no later commit of `main` is green yet");
+            return Ok(());
+        }
         if !commits.changes_program(&live.commit, &commit)? {
             return match commit == *tip {
                 true => self.settle("`main` has the program again that every host has."),
@@ -177,6 +182,16 @@ impl Road<'_> {
         }
         say(&format!("{} is built from {commit}", release.version));
         self.begin(release)
+    }
+
+    /// Whether COMMIT was taken back, or is one that such a commit was made from, and `main` has a later one.
+    pub fn rejected(&self, commits: &Commits, commit: &str) -> Res<bool> {
+        for rejected in &self.state.rejected {
+            if commits.within(commit, rejected)? {
+                return Ok(!commits.ends_with(commit)?);
+            }
+        }
+        Ok(false)
     }
 
     /// Nothing of an earlier run of this commit counts.
