@@ -163,6 +163,19 @@ fn a_merge_that_a_hand_ends_names_nobody_by_itself() {
 }
 
 #[test]
+fn a_squash_names_nobody_by_itself() {
+    let made = Repository::new("squash");
+    made.commit(None, "first", "first");
+    assert!(made.git(None, &["checkout", "-q", "-b", "side"]).0);
+    made.commit(None, "two", "two");
+    assert!(made.git(None, &["checkout", "-q", "main"]).0);
+    let session = Some("maker.model-1");
+    assert!(made.git(session, &["merge", "-q", "--squash", "side"]).0);
+    assert!(made.git(session, &["commit", "-q", "-m", "all"]).0);
+    assert!(made.names().is_empty());
+}
+
+#[test]
 fn a_commit_without_a_message_is_refused_as_before() {
     let made = Repository::new("empty");
     std::fs::write(made.0.join("one"), "1").unwrap();
