@@ -3409,6 +3409,11 @@ fn a_release_is_laid_under_the_lock_that_its_own_test_names() {
     assert_eq!(whole.read("LEAD.md"), "read two\n");
     let said = whole.host.pass();
     assert_eq!(whole.read("LEAD.md"), "read three\n", "{said}");
+    // A file of the release itself is no lock, since the lay puts another one in its place.
+    needs("echo hold: LEAD.md", "read four\n");
+    let said = whole.host.pass();
+    assert!(said.contains("this release changes that file"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read three\n");
     // A lock that is not there holds nothing, so nothing is laid.
     needs("echo hold: gone/lock", "read four\n");
     let said = whole.host.pass();

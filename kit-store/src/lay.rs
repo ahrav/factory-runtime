@@ -1656,6 +1656,14 @@ pub fn lay(
                 Ok(said) => said,
             };
             if let Some(lock) = named(&said).filter(|_| hold.is_none()) {
+                // A rename puts another file in the place of the one that is held.
+                let own = |step: &Step| dir.join(&step.path);
+                if steps.iter().any(|step| own(step) == lock) {
+                    return Ok(Some(format!(
+                        "the release's own test names the lock {}, and this release changes that file",
+                        lock.display()
+                    )));
+                }
                 match held_alone(&lock)? {
                     Err(why) => return Ok(Some(why)),
                     Ok(file) => hold = Some((lock, file)),
