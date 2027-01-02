@@ -6,8 +6,9 @@
 # none either.
 [ -n "${PI_MODEL:-}" ] || exit 0
 case ${2:-} in merge | squash | commit) exit 0 ;; esac
-# A rebase sets it too, for each commit that it brings.
-[ ! -e "$(git rev-parse --git-path CHERRY_PICK_HEAD)" ] || exit 0
-# Git refuses a commit without a message, and a line of this hook would be one.
-git stripspace --strip-comments < "$1" | grep -q . || exit 0
+for name in CHERRY_PICK_HEAD rebase-merge rebase-apply; do
+    if [ -e "$(git rev-parse --git-path "$name")" ]; then exit 0; fi
+done
+# Git refuses a commit without a message, and a line of this hook would be one. Behind the scissors stands the diff of `commit -v`.
+sed "/^. -* >8 -*\$/,\$d" "$1" | git stripspace --strip-comments | grep -q . || exit 0
 git interpret-trailers --in-place --if-exists doNothing --trailer "Written-by: $PI_MODEL" "$1"

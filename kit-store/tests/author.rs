@@ -105,6 +105,23 @@ fn a_rebase_and_a_cherry_pick_name_nobody() {
     assert!(made.names().is_empty());
 }
 
+/// Rejects a hook that takes the one who solved a conflict for the author.
+#[test]
+fn a_rebase_behind_a_conflict_names_nobody() {
+    let made = Repository::new("conflict");
+    made.commit(None, "one", "first");
+    assert!(made.git(None, &["checkout", "-q", "-b", "side"]).0);
+    made.commit(None, "one", "two");
+    assert!(made.git(None, &["checkout", "-q", "main"]).0);
+    made.commit(None, "one", "three");
+    let session = Some("maker.model-1");
+    assert!(!made.git(session, &["rebase", "-q", "main", "side"]).0);
+    std::fs::write(made.0.join("one"), "both").unwrap();
+    assert!(made.git(None, &["add", "-A"]).0);
+    assert!(made.git(session, &["rebase", "--continue"]).0);
+    assert!(made.names().is_empty());
+}
+
 /// The one who amends wrote a part of it, and nobody knows who wrote the rest.
 #[test]
 fn an_amend_keeps_what_the_commit_says() {
@@ -128,4 +145,6 @@ fn a_commit_without_a_message_is_refused_as_before() {
             .git(Some("maker.model-1"), &["commit", "-q", "-m", ""])
             .0
     );
+    // With -v the diff stands in the message's file.
+    assert!(!made.git(Some("maker.model-1"), &["commit", "-q", "-v"]).0);
 }

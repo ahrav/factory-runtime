@@ -27,7 +27,7 @@ Each ticket holds a part `Risk` with four lines, written ahead of any code, and 
 Each commit has a line `Written-by: MODEL` at its end, with the model that wrote it, as its provider names it. `hooks/prepare-commit-msg`
 writes the model of the session that commits. A session that commits the work of another model writes that one's name itself, one line for
 each model. An amend, a rebase and a cherry-pick keep what each commit says, and name nobody where it says nothing. `git commit --amend -m`
-takes the earlier message away with its line, so the author writes that line again. A merge that git makes by itself needs no line. One that
+takes the earlier message away with its line, so the author writes that line again, and so does one who splits a commit or resolves one by hand in a rebase. A merge that git makes by itself needs no line. One that
 an author resolved by hand does.
 
 The publisher of `kit-store` reads these lines. A change goes out by itself only where a reader of another maker than its authors' has read
