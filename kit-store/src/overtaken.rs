@@ -26,7 +26,7 @@ const CARRIES: [u64; 3] = [0, 3, 301];
 const LOOKS: usize = 8;
 
 /// The text FROM of a record ahead of these words, and the number behind them.
-fn noted(from: &str) -> Option<(&str, u64)> {
+pub fn noted(from: &str) -> Option<(&str, u64)> {
     let (text, later) = from.rsplit_once(BY)?;
     Some((text, later.parse().ok()?))
 }
@@ -105,7 +105,7 @@ fn find(
     let Some(stands) = &row.stands else {
         return Ok(None);
     };
-    if frozen.is_some_and(held) || known_elsewhere(all, at, kit) {
+    if frozen.is_some_and(held) || tried_elsewhere(all, at, kit) {
         return Ok(None);
     }
     let later = all[at].as_ref().ok();
@@ -144,13 +144,15 @@ fn find(
     }))
 }
 
-/// Whether another channel than the one AT has KIT, or does not read. `judge` asks the hosts of each channel about one shipment, so an end in this one would
-/// change a trial in the other. And each channel counts by itself: a `stop` of both by the number of a trial that ended here could only mean another release
-/// there.
-fn known_elsewhere(all: &[Res<Seen>], at: usize, kit: &str) -> bool {
-    let has = |seen: &Seen| (seen.head.as_ref()).is_some_and(|head| head.kits.contains_key(kit));
+/// Whether another channel than the one AT has a release of KIT on trial, or does not read. `judge` asks the hosts of each channel about one shipment, so an
+/// end in this one would change the trial in the other.
+fn tried_elsewhere(all: &[Res<Seen>], at: usize, kit: &str) -> bool {
+    let tries = |seen: &Seen| {
+        let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
+        row.is_some_and(|row| row.trials().next().is_some())
+    };
     let mut others = all.iter().enumerate().filter(|(n, _)| *n != at);
-    others.any(|(_, seen)| seen.as_ref().map_or(true, has))
+    others.any(|(_, seen)| seen.as_ref().map_or(true, tries))
 }
 
 fn trials(report: &Value, kit: &str) -> Vec<Trial> {

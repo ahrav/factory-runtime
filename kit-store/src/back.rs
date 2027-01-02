@@ -464,7 +464,9 @@ fn look<'a>(channel: &'a Channel, kit: &str, row: &Row, release: u64, scratch: &
     let none = matches!(own, Ok(None));
     let stops = joined(own.ok().flatten(), later.unwrap_or_default(), row);
     let stop = stops.get(&release);
-    let tree = channel.tree_of(kit, release, scratch);
+    let record = channel.record(kit, release, scratch);
+    let overtaken = matches!(&record, Ok(Some(own)) if own.overtaken);
+    let tree = record.map(|own| own.map(|own| own.digest));
     // Only a direct release has a manifest. A read of it that is lost leaves open whether the number was one.
     let direct = stop.filter(|stop| !stop.stood());
     let direct = direct.map(|_| channel.version(&direct::object(kit, release), scratch));
@@ -490,8 +492,12 @@ fn look<'a>(channel: &'a Channel, kit: &str, row: &Row, release: u64, scratch: &
         (Some(_), _) => Some("it had another tree there".to_owned()),
         // A word that was not given can keep a stop of the number.
         (None, _) if lost.is_some() => Some(String::new()),
-        // The channel never had the number.
-        (None, _) if stands < release => None,
+        // `advance` ended its trial, and the head names it no more.
+        (None, None) if overtaken => {
+            Some("it had another tree there, whose trial a later release has overtaken".to_owned())
+        }
+        // The channel never had the number, or a `stop` took it. A record that does not read can be one of an ended trial.
+        (None, _) if stands < release => tree.is_err().then(String::new),
         (None, _) if none => Some(format!(
             "it had another tree there, and no word says what was stopped ahead of release {stands}"
         )),

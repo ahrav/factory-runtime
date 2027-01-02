@@ -10,6 +10,7 @@ use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named, Plan, Row, Staged, ALL};
 use crate::lay::OWN_READY;
 use crate::looked::{self, Passed};
+use crate::overtaken;
 use crate::pass::QUIET;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
 use crate::trees::{self, Trees};
@@ -290,6 +291,8 @@ type Records = BTreeMap<(String, u64), Result<Stood, Miss>>;
 pub struct Stood {
     pub digest: String,
     pub ready_at: String,
+    /// `advance` wrote that a later one has overtaken its trial.
+    pub overtaken: bool,
 }
 
 /// Why a release or its tree did not arrive.
@@ -644,6 +647,7 @@ impl Channel {
         let read = match self.told(kit, &format!("releases/{n}"), scratch) {
             Ok(None) => return Ok(None),
             Ok(Some((parcel, _))) => Ok(Stood {
+                overtaken: overtaken::noted(&parcel.from).is_some(),
                 digest: parcel.release.digest,
                 ready_at: parcel.release.ready_at,
             }),
