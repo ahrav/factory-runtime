@@ -133,6 +133,33 @@ fn an_amend_keeps_what_the_commit_says() {
     made.commit(Some("other.model-2"), "two", "two");
     assert!(made.git(Some("maker.model-1"), &amend).0);
     assert_eq!(made.names(), ["other.model-2"]);
+    let anew = ["commit", "-q", "--amend", "--allow-empty", "-m", "again"];
+    assert!(made.git(Some("maker.model-1"), &anew).0);
+    assert!(made.names().is_empty());
+}
+
+/// Rejects a hook that puts its line ahead of a divider, where git reads no trailer.
+#[test]
+fn a_message_with_a_divider_has_its_line_at_the_end() {
+    let text = "one\n\nabove\n\n---\n\nbelow";
+    assert_eq!(
+        names("divider", Some("maker.model-1"), text),
+        ["maker.model-1"]
+    );
+}
+
+/// A merge that stopped at a conflict has the text of two authors, and the one who ends it writes his name by hand.
+#[test]
+fn a_merge_that_a_hand_ends_names_nobody_by_itself() {
+    let made = Repository::new("merge");
+    made.commit(None, "one", "first");
+    assert!(made.git(None, &["checkout", "-q", "-b", "side"]).0);
+    made.commit(None, "one", "two");
+    assert!(made.git(None, &["checkout", "-q", "main"]).0);
+    made.commit(None, "one", "three");
+    assert!(!made.git(Some("maker.model-1"), &["merge", "-q", "side"]).0);
+    made.commit(Some("maker.model-1"), "one", "both");
+    assert!(made.names().is_empty());
 }
 
 #[test]
@@ -145,6 +172,8 @@ fn a_commit_without_a_message_is_refused_as_before() {
             .git(Some("maker.model-1"), &["commit", "-q", "-m", ""])
             .0
     );
-    // With -v the diff stands in the message's file.
-    assert!(!made.git(Some("maker.model-1"), &["commit", "-q", "-v"]).0);
+    // The editor of these tests leaves the message as it is.
+    for words in [&["commit", "-q"][..], &["commit", "-q", "-v"]] {
+        assert!(!made.git(Some("maker.model-1"), words).0);
+    }
 }

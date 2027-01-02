@@ -1,14 +1,15 @@
 #!/bin/sh
 # Names the model that commits, by a line `Written-by: MODEL`, where the session tells it in PI_MODEL. The publisher of kit-store reads
 # these lines: a release goes out by itself only where a reader of another maker than the authors' has read each change. A message that
-# has such a line keeps it, so an author who commits the work of another model writes that one's name. A commit by a person, and one
-# from a shell without that word, gets none. An amend, a rebase and a cherry-pick take a commit that somebody wrote before, so they add
-# none either.
-[ -n "${PI_MODEL:-}" ] || exit 0
-case ${2:-} in merge | squash | commit) exit 0 ;; esac
-for name in CHERRY_PICK_HEAD rebase-merge rebase-apply; do
+# has such a line keeps it, so an author who commits the work of another model writes that one's name.
+# Only a new commit with its message in the call, by -m or -F, gets a line. A message from an editor can still end empty, and git refuses that
+# one by itself. An amend, a rebase, a cherry-pick and a merge take what somebody wrote before, so they get none. Without a line the
+# release waits for a reader, so a name that is missing does no harm and a wrong one would.
+[ -n "${PI_MODEL:-}" ] && [ "${2:-}" = message ] || exit 0
+for name in CHERRY_PICK_HEAD MERGE_HEAD rebase-merge rebase-apply; do
     if [ -e "$(git rev-parse --git-path "$name")" ]; then exit 0; fi
 done
-# Git refuses a commit without a message, and a line of this hook would be one. Behind the scissors stands the diff of `commit -v`.
-sed "/^. -* >8 -*\$/,\$d" "$1" | git stripspace --strip-comments | grep -q . || exit 0
-git interpret-trailers --in-place --if-exists doNothing --trailer "Written-by: $PI_MODEL" "$1"
+# Git tells a hook of an amend only where it takes the earlier message. This hook's parent is the call of git.
+case " $(ps -o args= -p "$PPID") " in *" --amend "*) exit 0 ;; esac
+git stripspace --strip-comments < "$1" | grep -q . || exit 0
+git interpret-trailers --in-place --no-divider --if-exists doNothing --trailer "Written-by: $PI_MODEL" "$1"
