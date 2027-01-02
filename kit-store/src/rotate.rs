@@ -12,7 +12,7 @@ use crate::head::{self, Head, Named};
 use crate::host::{Config, Top};
 use crate::looked::{self, Passed};
 use crate::pass::QUIET;
-use crate::text::shown;
+use crate::text::{rfc3339, shown};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,15 +81,42 @@ fn look(channel: &Channel, scratch: &Path) -> Res<Option<(Res<String>, String)>>
 
 /// An error where the key of CHANNEL has a successor there. What it signs then, no host takes, and it would lie in
 /// the place of what the successor signed.
-pub fn stands(channel: &Channel, scratch: &Path) -> Res<()> {
+pub fn stands(channel: &Channel, key: Option<&Path>, scratch: &Path) -> Res<()> {
     match look(channel, scratch)? {
-        Some((Ok(new), _)) => Err(format!(
-            "the channel leads from this key to {}. Run the same `rotate` again to finish it. Where the publisher \
-             signed no such change, someone else holds the key",
-            short(&new)
-        )),
+        Some((Ok(new), _)) => Err(unfinished(channel, key, &new)),
         _ => Ok(()),
     }
+}
+
+fn unfinished(channel: &Channel, key: Option<&Path>, new: &str) -> String {
+    let quoted = |file: &Path| channel::in_shell(&file.to_string_lossy());
+    let file = channel.file.as_deref();
+    let file = file.map_or("CHANNEL.json".to_owned(), quoted);
+    let (next, began) = match key.and_then(|key| successor(channel, key, new)) {
+        Some((next, at)) => (quoted(&next), format!(" Its last try began at {at}.")),
+        None => ("NEW-KEY".to_owned(), String::new()),
+    };
+    let key = key.map_or("KEY".to_owned(), quoted);
+    format!(
+        "the channel leads from this key to {}, and {file} names the old one. No call with the old key signs there, a `stop` neither. Where the \
+         `rotate` was cut off, the same call finishes it: `kit-store rotate {file} {key} {next}`, with the --gone and the --why that it had.{began} The \
+         session that began it makes that call at once. Behind an hour the keeper of the channel makes it, or the second keeper where that one is \
+         absent, and then starts the timers with the new key. Where the `rotate` has ended, this is an old copy of the file. Where the publisher \
+         signed no such change, someone else holds the key",
+        short(new)
+    )
+}
+
+fn successor(channel: &Channel, key: &Path, new: &str) -> Option<(PathBuf, String)> {
+    let all = fs::read_dir(files::directory_of(key)).ok()?.flatten();
+    let mut all = all.map(|entry| key.with_file_name(entry.file_name()));
+    let file = all.find(|file| {
+        let public = || channel::pair(file).map(|pair| channel::public(&pair));
+        head::before(channel, file).contains(&channel.key) && public().as_deref() == Ok(new)
+    })?;
+    let note = head::beside(channel, &file, "before").ok()?;
+    let at = note.metadata().and_then(|note| note.modified()).ok()?;
+    Some((file, rfc3339(at)))
 }
 
 /// Follows the channel from the key in the store's config.json to the last one that it leads to, and saves each on

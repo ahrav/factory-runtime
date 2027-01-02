@@ -1955,7 +1955,7 @@ pub fn all_open(tree: &Path) -> Res<()> {
 }
 
 /// WORD as a shell reads it back, for a command that somebody pastes.
-fn in_shell(word: &str) -> String {
+pub fn in_shell(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 

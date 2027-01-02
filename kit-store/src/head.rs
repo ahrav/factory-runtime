@@ -1344,7 +1344,7 @@ fn current_past(
     scratch: &Path,
 ) -> Res<(Option<Head>, When)> {
     let shown = shown(channel, scratch)?;
-    crate::rotate::stands(channel, scratch)?;
+    crate::rotate::stands(channel, Some(key), scratch)?;
     // Garbage gives way to the publisher's own copy, and the head of another publisher does not.
     if matches!(shown, Some((Err(_), _))) {
         theirs(channel, key, past, scratch).map_or(Ok(()), Err)?;
@@ -3770,6 +3770,8 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     said.extend(direct::met(channels, &all, None, scratch));
     for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
+        let change = crate::rotate::stands(channel, None, scratch).err();
+        said.extend(change.map(|why| format!("{source}: {why}")));
         let head = match seen.as_ref().map(|seen| &seen.head) {
             Err(why) => {
                 said.push(format!("{source}: {why}"));

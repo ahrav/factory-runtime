@@ -169,3 +169,79 @@ fn fleet_names_the_keepers_for_each_release_of_the_kind_unknown() {
     });
     assert_eq!([named(), kinds()], [[true; 2]; 2]);
 }
+
+/// Runs the one `rotate` call between the backticks of SAID in a shell.
+fn runs_the_call(fleet: &Fleet, said: &str) -> Output {
+    let call = said
+        .split('`')
+        .find_map(|word| word.strip_prefix("kit-store rotate "));
+    let call = call.unwrap_or_else(|| panic!("{said}"));
+    let program = fleet.host.command().get_program().to_owned();
+    let mut shell = Command::new("sh");
+    shell.args(["-c", &format!("exec \"$0\" rotate {call}")]);
+    shell.arg(program).output().unwrap()
+}
+
+/// A `rotate` ends behind its first write or ahead of its last one. Rejects a fault without the exact call, one that names a key of another change,
+/// and a `fleet` that is silent while the timers rest.
+#[test]
+fn a_rotate_that_was_cut_off_names_its_call_and_who_makes_it() {
+    for signed in [false, true] {
+        let fleet = Fleet::new();
+        let host = &fleet.host;
+        let place = host.dir.join("the publisher's keys");
+        fs::create_dir(&place).unwrap();
+        let first = place.join("first");
+        fs::copy(host.dir.join("key"), &first).unwrap();
+        let [first, second, third] =
+            ["first", "second", "third"].map(|name| place.join(name).to_str().unwrap().to_owned());
+        let file = host.path("channel.json");
+        let changes = |key: &str, next: &str| {
+            host.ok(&["key", next]);
+            let (file, head) = (Path::new(&file), host.dir.join("channel/head.json"));
+            let before = [file, &head].map(|path| fs::read(path).unwrap());
+            host.ok(&["rotate", file.to_str().unwrap(), key, next]);
+            fs::write(file, &before[0]).unwrap();
+            if !signed {
+                fs::write(head, &before[1]).unwrap();
+            }
+        };
+        let try_advance = |key: &str| host.command().args(["advance", &file, key]).output();
+        let quiet = || !fleet.says().contains("leads from this key");
+        let copy = host.path("copy.json");
+        fs::copy(&file, &copy).unwrap();
+        assert!(quiet());
+        for (key, next) in [(&first, &second), (&second, &third)] {
+            changes(key, next);
+            let out = try_advance(key).unwrap();
+            let said = text(&out.stderr);
+            assert!(!out.status.success(), "{said}");
+            assert!(said.contains("Its last try began at 20"), "{said}");
+            let roles = "Behind an hour the keeper of the channel makes it, or the second keeper where that one is absent";
+            let fleet_says = fleet.says();
+            let open = format!("`kit-store rotate '{file}' KEY NEW-KEY`");
+            assert!(said.contains(roles), "{said}");
+            assert!(
+                fleet_says.contains(&open) && fleet_says.contains(roles),
+                "{fleet_says}"
+            );
+            let done = runs_the_call(&fleet, &said);
+            assert!(done.status.success(), "{said}: {done:?}");
+            assert!(quiet());
+            assert!(try_advance(next).unwrap().status.success());
+        }
+        // The records of both later keys contain the first one.
+        let out = host.command().args(["advance", &copy, &first]).output();
+        let said = text(&out.unwrap().stderr);
+        let names = |path: &str| said.contains(&path.replace('\'', r"'\''"));
+        assert!(names(&second) && !names(&third), "{said}");
+        // A key file in another place is not guessed.
+        fs::rename(&second, host.dir.join("second")).unwrap();
+        let out = host.command().args(["advance", &copy, &first]).output();
+        let said = text(&out.unwrap().stderr);
+        assert!(
+            said.contains(" NEW-KEY`") && !said.contains("last try"),
+            "{said}"
+        );
+    }
+}
