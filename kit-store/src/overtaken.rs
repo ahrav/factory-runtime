@@ -26,7 +26,7 @@ const CARRIES: [u64; 3] = [0, 3, 301];
 const LOOKS: usize = 8;
 
 /// The text FROM of a record ahead of these words, and the number behind them.
-fn noted(from: &str) -> Option<(&str, u64)> {
+pub fn noted(from: &str) -> Option<(&str, u64)> {
     let (text, later) = from.rsplit_once(BY)?;
     Some((text, later.parse().ok()?))
 }

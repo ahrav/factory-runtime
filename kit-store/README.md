@@ -303,7 +303,8 @@ ends with 0.
 shipment, and the call names it. Where the number of the call is itself such a shipment and lives, the call means it with each other one that lives,
 under any number. Where the number is one tree that was stopped in one channel and another tree in the other one, nothing is ended, and the call asks
 for one channel at a time. It asks for that too where the channel with the stop names no tree of that number: its record does not read, or later stops
-have taken its place. The text names the channel where the release goes on, with its file. **Then make that second call at once, since nothing is ended yet.**
+have taken its place. And it asks for that where the number is another tree in one channel whose trial ended as [overtaken](#several-releases-on-trial). The
+text names the channel where the release goes on, with its file. **Then make that second call at once, since nothing is ended yet.**
 
 **Send a kit that is in both channels by one `ship` that names both files, with one first host.** With a call for each channel, each of them has a first host of
 its own. A tree that fails at one is stopped in that channel alone. Where it is good at the other one, `advance` sends it to every host there, and

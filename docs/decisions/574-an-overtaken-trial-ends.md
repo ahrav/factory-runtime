@@ -29,6 +29,9 @@ points of it are choices:
   holds each such trial until the host reports again. `forget` cannot name such a host, so a `stop` ends the trial by hand.
 - **A kit that two channels have on trial keeps each trial.** A shipment is judged by the hosts of both, so an end in one of them leaves the other one
   waiting for a word that no host gives.
+- **The number of an ended trial keeps its meaning.** Each channel counts its releases by itself, and the head names an ended trial no more. So a `stop` of two
+  channels by that number looks at the record of the release too. Where the other channel has another tree under the number, it ends nothing and asks for one
+  channel at a time.
 
 **Reason:** on 1 January the room in the head was gone with 25 trials, and no release went out for 40 minutes. No host ran eight of them any more. A hand
 ended each by a `stop`.

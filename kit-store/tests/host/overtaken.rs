@@ -567,6 +567,82 @@ fn no_trial_of_a_kit_ends_by_this_while_two_channels_try_it() {
     assert!(!advance(&files).contains(ENDS));
 }
 
+/// Release 2 of the first channel has ended as overtaken, by a call that names both channels or the first one alone. The other channel has a release 2 on trial.
+/// Rejects a `stop` of both by the number 2 that takes the live one for what was meant where its tree is another one or the record of the ended one does not read,
+/// and one that is refused where the tree is the same or the call names the other channel alone.
+#[test]
+fn a_stop_of_two_channels_by_the_number_of_an_ended_trial_ends_no_other_tree() {
+    for alone in [false, true] {
+        let (fleet, files) = gate::two_channels();
+        let host = &fleet.host;
+        let key = host.path("key");
+        let [first, other] = ["channel.json", "other.json"].map(|name| host.path(name));
+        let ship = |to: &str, name: &str, at: &str| {
+            let tree = fleet.tree(name, &format!("echo release {name}"));
+            let words = ["ship", to, &key, "tool", "v1", &tree, "says"];
+            let stages = ["--stages", &format!("{at} / *"), "--uses", "1"];
+            host.ok(&[&words[..], &stages].concat());
+        };
+        for name in ["2", "3"] {
+            ship(&first, name, "h1");
+            fleet.pass(1);
+        }
+        let call = if alone { &first } else { &files };
+        let advance = |files: &str| host.ok(&["advance", files, &key]);
+        assert!(advance(call).contains(ENDS));
+        ship(&other, "another", "h2");
+        let tried = || ["channel", "other"].map(|name| on_trial(&fleet.row(name, "tool")));
+        let stop = |files: &str| {
+            let words = ["stop", files, &key, "tool", "2", "a doubt"];
+            host.command().args(words).output().unwrap()
+        };
+        let refused = || {
+            let out = stop(&files);
+            assert!(!out.status.success(), "{out:?}");
+            let said = text(&out.stderr);
+            assert!(said.contains("one channel at a time"), "{said}");
+            assert!(said.contains("other.json"), "{said}");
+            assert_eq!(tried()[1], [2]);
+        };
+        refused();
+        let record = host.dir.join("channel/tool/releases/2.json");
+        let own = fs::read(&record).unwrap();
+        fs::write(&record, "{}").unwrap();
+        refused();
+        fs::write(&record, own).unwrap();
+        for _ in 0..2 {
+            fleet.work(1, 1);
+            fleet.pass(1);
+            advance(&first);
+        }
+        assert_eq!(tried(), [vec![], vec![2]]);
+        refused();
+        assert!(stop(&other).status.success());
+        assert_eq!(tried(), [[0; 0]; 2]);
+    }
+    let (fleet, files) = gate::two_channels();
+    let key = fleet.host.path("key");
+    for (to, name, at) in [
+        ("channel", "2", "h1"),
+        ("channel", "3", "h1"),
+        ("other", "2", "h2"),
+    ] {
+        let tree = fleet.tree(name, &format!("echo release {name}"));
+        let to = fleet.host.path(&format!("{to}.json"));
+        let words = ["ship", &to, &key, "tool", "v1", &tree, "says"];
+        let stages = ["--stages", &format!("{at} / *"), "--uses", "5"];
+        fleet.host.ok(&[&words[..], &stages].concat());
+        fleet.pass(1);
+        let first = fleet.host.path("channel.json");
+        fleet.host.ok(&["advance", &first, &key]);
+    }
+    fleet
+        .host
+        .ok(&["stop", &files, &key, "tool", "2", "a doubt"]);
+    let tried = ["channel", "other"].map(|name| on_trial(&fleet.row(name, "tool")));
+    assert_eq!(tried, [vec![3], vec![]]);
+}
+
 /// The campaign has release 2 in use while release 3 waits for its go. Behind the go release 2 ends, and a stop of release 3 brings back the files that a stop of
 /// both would bring back. Rejects an end while the campaign runs release 2.
 #[test]
