@@ -234,7 +234,7 @@ pub struct Check {
 /// Returns the closed entries of `tree` where its digest is `digest`, or where `bundle::digest` fails with `PermissionDenied`.
 fn shut(tree: &Path, digest: &str) -> Option<String> {
     let tree = fs::canonicalize(tree).unwrap_or(tree.to_owned());
-    let closed = channel::all_open(&tree).err()?;
+    let closed = channel::shut(&tree).ok()??;
     let mine = match bundle::digest(&tree) {
         Ok(own) => own == digest,
         Err(why) => why.kind() == ErrorKind::PermissionDenied,

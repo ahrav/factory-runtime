@@ -3146,6 +3146,12 @@ fn an_approved_tree_with_a_directory_that_nobody_enters_has_the_same_day() {
     let out = gate();
     assert!(out.status.success(), "{out:?}");
     mode(&notes, 0o755);
+    mode(Path::new(&tree), 0o000);
+    let out = gate();
+    assert!(out.status.success(), "{out:?}");
+    let named = format!("{tree}: Permission denied");
+    assert!(text(&out.stdout).contains(&named), "{out:?}");
+    mode(Path::new(&tree), 0o755);
     gate();
     ended(&place, "shipped", "");
 }
@@ -3351,4 +3357,37 @@ fn a_candidate_that_lost_its_words_gives_way_to_the_approved_tree() {
         .unwrap()
         .flatten()
         .all(|entry| !entry.file_name().to_str().unwrap().starts_with(".hand-in")));
+}
+
+#[test]
+fn a_look_at_the_modes_that_ends_for_another_reason_is_no_refusal() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let deep = Path::new(&tree).join("d/".repeat(150));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("list"), "list").unwrap();
+    open_all(Path::new(&tree));
+    let (approved, now) = (format!("{}:{tree}", fleet.digest(&tree)), just_now());
+    fleet.expect(&[["h1", "one", "2026-12-25T00:00Z", "page", &approved, &now]]);
+    let [inbox, channel, key, expected] =
+        ["inbox", "channel.json", "key", "expected"].map(|name| fleet.host.path(name));
+    let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+    let gate = |files: u32| {
+        let command = fleet.host.command();
+        let limit = format!("ulimit -n {files}; exec \"$0\" \"$@\"");
+        let mut limited = fleet.host.command().arg0_program(Path::new("sh"));
+        limited.args(["-c", &limit]).arg(command.get_program());
+        limited.args(words).output().unwrap()
+    };
+    let out = gate(64);
+    let said = text(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        said.contains("is not shipped: ") && said.contains("Too many open files"),
+        "{said}"
+    );
+    assert!(candidates(&fleet).is_empty(), "{said}");
+    let out = gate(1024);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(count(&fleet, "releases"), 2);
 }

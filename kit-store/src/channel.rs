@@ -1937,13 +1937,22 @@ enum Entered {
 /// Refuses a TREE with an entry that is closed to other logins. Each host lays a release open to every login, so a closed mode is the
 /// publisher's word that the entry stays here. The mode of TREE itself is no such word: the call names it, and `mktemp -d` closes it.
 pub fn all_open(tree: &Path) -> Res<()> {
+    shut(tree).at(tree.display())?.map_or(Ok(()), Err)
+}
+
+pub fn shut(tree: &Path) -> std::io::Result<Option<String>> {
     let mut shut = Vec::new();
-    closed(tree, "", &mut shut).at(tree.display())?;
+    match closed(tree, "", &mut shut) {
+        Err(why) if why.kind() == ErrorKind::PermissionDenied => {
+            return Ok(Some(format!("{}: {why}", tree.display())));
+        }
+        done => done?,
+    }
     if shut.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     shut.sort();
-    Err(format!(
+    Ok(Some(format!(
         "{0}: {1} of its entries are closed to other logins: {2}. Each host lays a release open to every login, so take out what must \
          stay here. `chmod -R o+rX {3}` opens the rest, as a tree that was made at umask 077 needs. `ship` and `hand-in` take the tree as \
          it is with --open-closed-files",
@@ -1951,7 +1960,7 @@ pub fn all_open(tree: &Path) -> Res<()> {
         shut.len(),
         crate::lay::list(&shut),
         in_shell(&tree.to_string_lossy())
-    ))
+    )))
 }
 
 /// WORD as a shell reads it back, for a command that somebody pastes.

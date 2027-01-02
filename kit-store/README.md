@@ -521,7 +521,8 @@ the file approves no more is refused. It waits where a line of the file does not
 the tree, and each pass names the entry and tries again. The agent that made the tree opens the entry with `chmod` within that day, or approves a tree
 without it. Behind the `chmod` the next pass hands the tree in, also when the day is over. The approval holds, since the digest is the same. Behind the
 day a pass names the entry and does not fail for it. The [keeper of the channel](#the-two-keepers-of-a-channel) then hands that line to the agent that
-holds the campaign, or starts one, and that agent decides. Where the keeper is absent, the second keeper does so. No program opens the entry. The refusal
+holds the campaign, or starts one, and that agent decides. Where the keeper is absent, the second keeper does so. No program opens the entry. A look at the
+modes that ends for another reason, such as a file that goes away meanwhile, is no refusal and fails the pass. The refusal
 goes behind 30 days as each finished candidate does, and where the entry is still closed a new day begins. Where a second path of the same digest is gone
 or has another tree, the pass fails for that one as before. A line with the path alone does not read where the gate's login may not read the tree, and
 each pass fails for that line.
