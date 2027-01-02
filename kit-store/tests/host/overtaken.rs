@@ -421,9 +421,8 @@ fn a_host_whose_report_is_gone_from_the_channel_keeps_a_trial_at_every_host() {
     });
 }
 
-/// The publisher retains the `kit-store`-only report of rebuilt h5 after the test removes `channel/hosts/h5.json`. Rejects an end that trusts commentlint: allow(JUDGE)
-/// the retained copy: the former store of h5 can come back with release 2, and a `stop` of release 3 then leads each host to release 2. commentlint: allow(JUDGE)
-/// Where the report stays in the channel, the trial ends, and each host, the restored h5 among them, comes to the release that stands. commentlint: allow(JUDGE)
+/// Rejects an end that takes a host for gone by the kits of its last report. Here `h5` gets a new store with no campaign, its report goes, and its former
+/// store comes back with release 2. Where that report stays in the channel the trial ends, and each host comes to the release that stands.
 #[test]
 fn a_store_that_was_built_anew_under_a_name_keeps_the_way_back_of_the_former_store() {
     let fleet = Fleet::new();

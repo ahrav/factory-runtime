@@ -39,9 +39,13 @@ waits for that room. It also takes its tree for a bad one: where the release tha
 The mark is text in a field that each build has. An earlier publisher signs no head over a field that it does not know. So that one can take over at any
 time.
 
-**What it costs:** a good release that was overtaken does not come back where the later one is stopped. Its tree has to be shipped again. Where a store rebuilt under a host's name reports only its own kit and its report stays in the channel, the publisher goes by it and the trial ends, and the former store of the host comes back to the release that stands. On `main` the same state keeps the trial, and a `stop` of the later release takes each host to the ended one, while a hand's `stop` of that one first takes them to the release that stands: the end by the rule is that hand's answer. The end of a
+**What it costs:** a good release that was overtaken does not come back where the later one is stopped. Its tree has to be shipped again. The end of a
 trial with one later release takes five calls of the bucket, and one more for each number in between. A `stop` of a trial takes one more for each number behind
 the release that stands which the head does not name, down to the one that it looks for and eight at most. It asks no further where the channel gives no answer.
+
+One state stays open. A host gets a new store under its name, with no campaign, and that store reports. The trial ends by this report. Then the host's
+former store comes back, and a `stop` of the later release leads it to the release that stands, as it does behind a `stop` of both by hand. With the trial
+still there it would lead to the ended release. No record of the publisher tells such a host from one that never had the kit.
 
 **What would change it:** a report that says of each change whether the release that stands has the file as the trial had it. The guard on changes can go for
 those. A second kit in two channels would ask for a rule of its own.
