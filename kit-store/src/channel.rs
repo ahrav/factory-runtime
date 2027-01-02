@@ -380,6 +380,18 @@ impl Channel {
     /// Copies the object NAME to the file TO, at most LIMIT bytes and one more of it. The answer names
     /// the version it read, and is None where the channel has no such object.
     pub fn get(&self, name: &str, to: &Path, limit: u64) -> Res<Option<String>> {
+        let seen = self.get_at(name, to, limit)?;
+        Ok(seen.map(|(version, _)| version))
+    }
+
+    /// `get_at` pairs the version from `get` with the object's modification time in `YYYY-MM-DDTHH:MM:SS.mmmZ` form, or `None` if the time is
+    /// unavailable or unrecognized.
+    pub fn get_at(
+        &self,
+        name: &str,
+        to: &Path,
+        limit: u64,
+    ) -> Res<Option<(String, Option<String>)>> {
         let Some((bucket, prefix)) = self.bucket() else {
             let from = Path::new(&self.source).join(name);
             let file = match File::open(&from) {
@@ -390,10 +402,13 @@ impl Channel {
                 }
                 Err(e) => return Err(format!("{}: {e}", from.display())),
             };
-            let version = files::version(&file.metadata().at(from.display())?);
+            let seen = file.metadata().at(from.display())?;
             let mut out = File::create(to).at(to.display())?;
             std::io::copy(&mut file.take(limit + 1), &mut out).at(to.display())?;
-            return Ok(Some(version));
+            return Ok(Some((
+                files::version(&seen),
+                seen.modified().ok().map(rfc3339),
+            )));
         };
         let key = format!("{prefix}/{name}");
         let range = format!("bytes=0-{limit}");
@@ -413,9 +428,12 @@ impl Channel {
         };
         let said: serde_json::Value = serde_json::from_slice(&said).at(name)?;
         let tag = said["ETag"].as_str();
-        Ok(Some(
-            tag.ok_or_else(|| format!("{name}: no version"))?.into(),
-        ))
+        let tag = tag.ok_or_else(|| format!("{name}: no version"))?;
+        let at = said["LastModified"].as_str();
+        let at = at.and_then(|at| at.strip_suffix("+00:00"));
+        let at = at.map(|at| format!("{at}.000Z"));
+        let at = at.filter(|at| parse_rfc3339(at).is_some());
+        Ok(Some((tag.into(), at)))
     }
 
     /// Copies FROM to the object NAME, where WHEN holds. The answer is false where it does not, and
@@ -1937,13 +1955,22 @@ enum Entered {
 /// Refuses a TREE with an entry that is closed to other logins. Each host lays a release open to every login, so a closed mode is the
 /// publisher's word that the entry stays here. The mode of TREE itself is no such word: the call names it, and `mktemp -d` closes it.
 pub fn all_open(tree: &Path) -> Res<()> {
+    shut(tree).at(tree.display())?.map_or(Ok(()), Err)
+}
+
+pub fn shut(tree: &Path) -> std::io::Result<Option<String>> {
     let mut shut = Vec::new();
-    closed(tree, "", &mut shut).at(tree.display())?;
+    match closed(tree, "", &mut shut) {
+        Err(why) if why.kind() == ErrorKind::PermissionDenied => {
+            return Ok(Some(format!("{}: {why}", tree.display())));
+        }
+        done => done?,
+    }
     if shut.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     shut.sort();
-    Err(format!(
+    Ok(Some(format!(
         "{0}: {1} of its entries are closed to other logins: {2}. Each host lays a release open to every login, so take out what must \
          stay here. `chmod -R o+rX {3}` opens the rest, as a tree that was made at umask 077 needs. `ship` and `hand-in` take the tree as \
          it is with --open-closed-files",
@@ -1951,11 +1978,11 @@ pub fn all_open(tree: &Path) -> Res<()> {
         shut.len(),
         crate::lay::list(&shut),
         in_shell(&tree.to_string_lossy())
-    ))
+    )))
 }
 
 /// WORD as a shell reads it back, for a command that somebody pastes.
-fn in_shell(word: &str) -> String {
+pub fn in_shell(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
@@ -1968,7 +1995,14 @@ fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()
         let mut needs = 0o004;
         if seen.is_dir() {
             (name, needs) = (name + "/", 0o005);
-            closed(&entry.path(), &name, shut)?;
+            match closed(&entry.path(), &name, shut) {
+                // On `PermissionDenied`, `name` represents the entire subtree in `shut`.
+                Err(why) if why.kind() == ErrorKind::PermissionDenied => {
+                    shut.push(name);
+                    continue;
+                }
+                done => done?,
+            }
         }
         if seen.permissions().mode() & needs != needs {
             shut.push(name);

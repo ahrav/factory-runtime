@@ -2307,8 +2307,9 @@ pub fn activate(
     let short = head::sign_there(channel, key, &mut head, over, scratch)?;
     let short = short.or_else(|| newest(channel, kit, &sealed.release, scratch).err());
     let mut said = vec![format!(
-        "{kit} release {n} is active. Each host takes it at its next pass. `stop` with its number leads back to release {}. Look at `fleet` in \
-         15 minutes, in one hour and in 24 hours",
+        "{kit} release {n} is active. Each host takes it at its next pass. `stop` with its number leads back to release {}. Each \
+         run of `advance` looks at every host and names what is open, with a time and a role. Its author reads these lines for the first 24 hours, or the \
+         keeper of the channel does where the author is absent",
         own.said.recovery.release
     )];
     said.extend(hosts);

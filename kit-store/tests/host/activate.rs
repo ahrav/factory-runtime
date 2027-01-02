@@ -113,7 +113,8 @@ fn an_activation_lets_a_release_stand_at_every_host_and_a_stop_leads_back() {
     passes(&out);
     let said = text(&out.stdout);
     assert!(
-        said.contains("tool release 2 is active. Each host takes it at its next pass"),
+        said.contains("tool release 2 is active. Each host takes it at its next pass")
+            && said.contains("Its author reads these lines for the first 24 hours, or the keeper of the channel does"),
         "{said}"
     );
     assert!(

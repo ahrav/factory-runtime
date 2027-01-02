@@ -1,6 +1,6 @@
 //! What a campaign says to the store in a file of its own: that nothing is laid now, that a release does harm and which one it wants back,
 //! that a release may be laid now, and which of its own programs hold the sum of a file of a kit. The file lies in `words/CAMPAIGN/` of the
-//! store, where `words` is a link of the host to the directory in which each campaign has its own. A person writes it, so each word is read
+//! store, where `words` is a link of the host to the directory in which each campaign has its own. It is written by hand, so each word is read
 //! in any case and with other spaces. What can be meant as a word and does not read so holds each lay, and `status` names it.
 
 use crate::files::{self, At, Res};
