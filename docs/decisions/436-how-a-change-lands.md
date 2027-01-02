@@ -13,6 +13,12 @@ the tag `temporal-part`.
 - Every other change is landed by the queue. A hand lands one with `merge.sh` in three cases alone: a `STOP` file
   holds the queue, `main` is red and this change makes it green, or the queue made no pass for an hour. A comment on
   the pull request says which of the three it was, and how the session saw it.
+- A pull request stays a draft to its end where a provider's filter stopped a reader of it. The ready mark starts a
+  reader at the code host, and that one can be of the same provider. The session that holds the change lands it by
+  hand: a reader of another maker than the author's has read the whole change at that head and found no blocker, and
+  the head has every check green and no open thread, as `merge.sh` asks for them. Then it pushes a merge of that
+  head onto the newest `main`, and the code host closes the pull request with it. A comment names the head, the
+  maker of the reader and what the reader ran.
 - `merge.sh` reads every check of the exact head and the review threads right ahead of the merge, and hands the code
   host that commit. An open thread holds the pull request.
   A failure at a head holds that head. Behind the merge it reads once more and reports on the pull request.
@@ -32,5 +38,9 @@ landings back that stand behind the last green commit.
 hours, three of them four seconds behind their ready mark, so no hold of the queue and no review could come in
 between. `merge.sh` cannot refuse this by itself: the queue runs the same file, and it runs the one version that a
 session has read, so a change of the file ends the landings until the queue has joined again.
+
+**Added on 2 January 2027:** the line on a draft. The owner's order of 1 January 2027 sends a stopped request to
+another provider and never again to the one that stopped it. Two changes of `kit-store` were read whole that way, and
+the ready mark would have sent both back.
 
 **What would change it:** branch protection on `main`, which would refuse a red head for every caller.
