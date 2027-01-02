@@ -9,7 +9,8 @@
 for name in CHERRY_PICK_HEAD MERGE_HEAD SQUASH_MSG rebase-merge rebase-apply; do
     if [ -e "$(git rev-parse --git-path "$name")" ]; then exit 0; fi
 done
-# Git tells a hook of an amend only where it takes the earlier message. This hook's parent is the call of git.
-case " $(ps -o args= -p "$PPID") " in *" --amend "*) exit 0 ;; esac
-git stripspace --strip-comments < "$1" | grep -q . || exit 0
+# Git tells a hook of an amend only where it takes the earlier message. This hook's parent is the call of git, one argument a line here.
+if [ -r "/proc/$PPID/cmdline" ]; then tr '\n\0' ' \n' < "/proc/$PPID/cmdline"; else ps -o args= -p "$PPID" | tr ' ' '\n'; fi |
+    grep -qx -e --amend && exit 0
+grep -q '[^[:space:]]' "$1" || exit 0
 git interpret-trailers --in-place --no-divider --if-exists doNothing --trailer "Written-by: $PI_MODEL" "$1"

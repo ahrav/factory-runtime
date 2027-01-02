@@ -162,6 +162,14 @@ fn a_merge_that_a_hand_ends_names_nobody_by_itself() {
     assert!(made.names().is_empty());
 }
 
+/// Rejects a hook that takes the words of a message for those of the call, or its first line for a comment.
+#[test]
+fn a_message_can_speak_of_an_amend_or_begin_with_a_number() {
+    for (case, text) in [("word", "say what --amend does"), ("number", "#475: one")] {
+        assert_eq!(names(case, Some("maker.model-1"), text), ["maker.model-1"]);
+    }
+}
+
 #[test]
 fn a_squash_names_nobody_by_itself() {
     let made = Repository::new("squash");
