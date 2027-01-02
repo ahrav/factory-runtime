@@ -258,9 +258,13 @@ stands or is stopped by what its hosts say of it alone:
 - **The later one stands first.** It takes the place of the earlier one everywhere. The same tree shipped again takes the
   place of its own trial at once.
 
-**A trial ends by itself once a later release has overtaken it at each host of its stage.** None of these hosts gives a word on it then, and it takes room
-in the head. The next `advance` takes it out and names the later one. It writes that one into the signed record of the release first, behind the words on
-where its tree is from. So a call that is cut off in between is made good by the next one. Where the channel does not take the note, the trial stays, and
+**With `KIT_STORE_OVERTAKEN=ends` in the environment of `advance`, a trial ends by itself once a later release has overtaken it at each host of its stage.**
+Without that word each trial stays until a host's word or a `stop` ends it. Turn it on at a publisher once two releases of the store in a row are from 0.3.310
+on: the one that stands and the one that its `stop` leads back to. An earlier store does not know what became of the number of an ended trial, and its `stop` of
+two channels by that number ends the release of the other one. To turn it off, take the word out again. What ended until then stays ended.
+
+None of these hosts gives a word on such a trial, and it takes room in the head. The next `advance` takes it out and names the later one. It writes that one
+into the signed record of the release first, behind the words on where its tree is from. So a call that is cut off in between is made good by the next one. Where the channel does not take the note, the trial stays, and
 `advance` names it with the reason. Nothing changes at a host, and it is no `stop`: a candidate that waits at the gate goes on.
 
 A `stop` of the later release leads each host past the ended one, as a rule to the release that stands. It says that the later one was not tried without the
@@ -460,7 +464,7 @@ goes on to one more host, and where the head has no room for that name, it waits
 
 **`advance` says it ahead of that,** once three quarters of the room are taken, with that freeze in it. The line is for the keeper of the
 channel. It has the hosts that most of the trials wait for, each with their number, since one silent host can hold up many. `forget` takes such a host
-out of the count, and `stop` ends a trial. One that is [overtaken at each host](#several-releases-on-trial) ends by itself.
+out of the count, and `stop` ends a trial. One that is overtaken at each host ends by itself where [the publisher has that turned on](#several-releases-on-trial).
 
 **`fleet CHANNEL.json --json` has the same as `room`, beside `head`,** for a program that ships by itself and waits until there is room. A channel without a head
 has `null` there. One whose head does not read as a signed one has `fault` with the reason, and neither `head` nor `room`.

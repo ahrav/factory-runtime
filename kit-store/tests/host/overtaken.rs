@@ -60,9 +60,15 @@ impl Fleet {
     }
 }
 
+/// Each later call of HOST has the word in its environment that lets `advance` end overtaken trials.
+fn turn_on(host: &Host) {
+    fs::write(host.dir.join("overtaken-ends"), "").unwrap();
+}
+
 /// Release 1 stands at five hosts. Each release up to LAST came to h1 while the one ahead of it was in use there.
 fn one_behind_the_other(last: u32) -> Fleet {
     let fleet = Fleet::new();
+    turn_on(&fleet.host);
     for n in 2..=last {
         fleet.ship(n, "h1 / *");
         fleet.pass(1);
@@ -113,6 +119,28 @@ fn an_overtaken_trial_ends_and_a_stop_of_the_later_one_leads_to_what_stands() {
     // Release 6 was tried without them.
     fleet.publish("stop", &["tool", "6", "a doubt"]);
     assert_eq!(fleet.row("channel", "tool")["back"]["beside"], Value::Null);
+}
+
+/// Rejects an end and a note by a publisher that has not turned this on, and one that stays on behind that word.
+#[test]
+fn no_trial_ends_as_overtaken_where_the_publisher_has_not_turned_that_on() {
+    let fleet = one_behind_the_other(3);
+    let on = fleet.host.dir.join("overtaken-ends");
+    fs::remove_file(&on).unwrap();
+    for _ in 0..2 {
+        assert!(!fleet.advance().contains(ENDS));
+        assert_eq!(fleet.tried(), [2, 3]);
+        assert!(!fleet.from(2).contains(BEHIND));
+    }
+    turn_on(&fleet.host);
+    assert!(fleet.advance().contains(ENDS));
+    assert_eq!(fleet.tried(), [3]);
+    fs::remove_file(&on).unwrap();
+    fleet.ship(4, "h1 / *");
+    fleet.pass(1);
+    fleet.work(1, 1);
+    assert!(!fleet.advance().contains(ENDS));
+    assert_eq!(fleet.tried(), [3, 4]);
 }
 
 /// The later release passes in the place of both and stands. Rejects an end that takes the later trial along, and one that a later release of the plan
@@ -312,6 +340,7 @@ fn an_overtaken_trial_stays_while_a_host_or_the_head_has_a_word_against_its_end(
 #[test]
 fn a_trial_at_every_host_ends_once_each_of_them_has_the_later_one_in_use() {
     let fleet = Fleet::new();
+    turn_on(&fleet.host);
     fleet.ship(2, "h1 / *");
     fleet.pass(1);
     fleet.work(1, 5);
@@ -357,6 +386,7 @@ fn a_trial_at_every_host_ends_once_each_of_them_has_the_later_one_in_use() {
 #[test]
 fn a_host_whose_report_is_gone_from_the_channel_keeps_a_trial_at_every_host() {
     let fleet = Fleet::new();
+    turn_on(&fleet.host);
     for n in [2, 3] {
         fleet.ship(n, "h1 / *");
         fleet.pass(1);
@@ -426,6 +456,7 @@ fn a_host_whose_report_is_gone_from_the_channel_keeps_a_trial_at_every_host() {
 #[test]
 fn a_store_that_was_built_anew_under_a_name_keeps_the_way_back_of_the_former_store() {
     let fleet = Fleet::new();
+    turn_on(&fleet.host);
     for n in [2, 3] {
         fleet.ship(n, "h1 / *");
         fleet.pass(1);
@@ -501,6 +532,7 @@ fn a_store_that_was_built_anew_under_a_name_keeps_the_way_back_of_the_former_sto
 #[test]
 fn a_trial_stays_where_no_later_release_is_for_each_of_its_hosts() {
     let fleet = Fleet::new();
+    turn_on(&fleet.host);
     fleet.ship(2, "h1 / h2 / *");
     fleet.pass(1);
     fleet.work(1, 5);
@@ -520,6 +552,7 @@ fn a_trial_stays_where_no_later_release_is_for_each_of_its_hosts() {
 fn a_host_that_comes_back_with_the_ended_release_takes_the_later_one_or_what_stands() {
     for stopped in [false, true] {
         let fleet = Fleet::new();
+        turn_on(&fleet.host);
         fleet.ship(2, "h1 / *");
         fleet.pass(1);
         fleet.copy("store-1", "away");
@@ -546,6 +579,7 @@ fn a_host_that_comes_back_with_the_ended_release_takes_the_later_one_or_what_sta
 #[test]
 fn no_trial_of_a_kit_ends_by_this_while_two_channels_try_it() {
     let (fleet, files) = gate::two_channels();
+    turn_on(&fleet.host);
     let key = fleet.host.path("key");
     for n in [2, 3] {
         let tree = fleet.tree(&format!("{n}"), &format!("echo release {n}"));
@@ -574,6 +608,7 @@ fn no_trial_of_a_kit_ends_by_this_while_two_channels_try_it() {
 fn a_stop_of_two_channels_by_the_number_of_an_ended_trial_ends_no_other_tree() {
     for alone in [false, true] {
         let (fleet, files) = gate::two_channels();
+        turn_on(&fleet.host);
         let host = &fleet.host;
         let key = host.path("key");
         let [first, other] = ["channel.json", "other.json"].map(|name| host.path(name));
@@ -621,6 +656,7 @@ fn a_stop_of_two_channels_by_the_number_of_an_ended_trial_ends_no_other_tree() {
         assert_eq!(tried(), [[0; 0]; 2]);
     }
     let (fleet, files) = gate::two_channels();
+    turn_on(&fleet.host);
     let key = fleet.host.path("key");
     for (to, name, at) in [
         ("channel", "2", "h1"),
@@ -650,6 +686,7 @@ fn a_campaign_that_has_not_let_the_later_release_in_keeps_the_trial_of_the_earli
     let mut left = Vec::new();
     for by_hand in [true, false] {
         let (whole, go) = on_trial_by_a_go();
+        turn_on(&whole.host);
         whole.turn(3, "read three\n");
         let said = whole.host.pass();
         assert!(said.contains("camp release 3 waits for"), "{said}");
@@ -736,6 +773,7 @@ fn a_candidate_that_waits_ships_behind_the_end_of_an_overtaken_trial() {
 #[test]
 fn an_overtaken_program_of_the_store_ends_its_trial() {
     let host = Host::new();
+    turn_on(&host);
     ship_self(&host, |p| File::append(p, b"one"));
     let pass = || {
         let mut command = host.command().arg0_program(&host.dir.join("store/program"));
@@ -771,6 +809,7 @@ fn an_overtaken_program_of_the_store_ends_its_trial() {
 /// host have the later one in use, or none has. The second value is the file of the channel.
 fn in_a_bucket(used: bool, between: u64) -> (Fleet, String) {
     let (fleet, file) = cost::grown(1, 1);
+    turn_on(&fleet.host);
     let key = fleet.host.path("key");
     let channel = fleet.host.dir.join("s3/made/channel");
     let ship = |name: &str| {
@@ -981,6 +1020,7 @@ fn a_change_that_no_report_shows_outlives_the_end_of_its_trial_and_a_stop_of_the
         .flat_map(|way| [(way, "1"), (way, "2")])
     {
         let whole = Whole::new();
+        turn_on(&whole.host);
         whole.host.config(0, 0);
         let ship = |a: &str, b: &str| {
             let files = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
