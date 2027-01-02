@@ -161,6 +161,7 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         let file = fs::canonicalize(file).at(file)?;
         let named = Channel::given(&file)?;
         named.check()?;
+        crate::door::turns(&named)?;
         let old = old.clone().unwrap_or_else(|| named.key.clone());
         if wanted.key.is_none() && old == new {
             said.push(format!("{} names the new key already", file.display()));

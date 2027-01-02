@@ -1452,13 +1452,603 @@ pub fn shows(channel: &Channel, head: &Head, scratch: &Path) -> bool {
     shown.is_some_and(|(shown, _)| shown.serial == head.serial)
 }
 
+/// What a new head needs a word for. True: the proof of the trusted runner. False: a tree that was signed ahead of the door is enough.
+type Needed<'a> = BTreeMap<(&'a str, &'a str), bool>;
+
+fn owner_rows_needed<'a>(old: Option<&Head>, next: &'a Head) -> Needed<'a> {
+    let mut wanted = Needed::new();
+    let mut want = |kit, digest, fresh| *wanted.entry((kit, digest)).or_insert(false) |= fresh;
+    let same = |a: &Named, b: &Named| a.generation == b.generation && a.digest == b.digest;
+    for (kit, row) in &next.kits {
+        let kit = kit.as_str();
+        let prev = old.and_then(|head| head.kits.get(kit));
+        let stood = prev.and_then(|row| row.stands.as_ref());
+        // A stop of the release that stood leads to an earlier one. A full head cuts the reason of a stop, so its number tells.
+        let rollback = row.stands.as_ref().zip(stood).is_some_and(|(to, from)| {
+            to.generation < from.generation && row.halts().any(|stop| stop.of == from.generation)
+        });
+        // An end of a freeze opens each release on trial to new hosts. What stands was in force ahead of the freeze.
+        let bars = |head: &Head, n| {
+            head.frozen.as_ref().is_some_and(|frozen| {
+                frozen.covers(kit) || frozen.harms().any(|harm| harm == (kit, n))
+            })
+        };
+        let opens = |named: &Named| {
+            let n = named.generation;
+            old.is_some_and(|old| bars(old, n)) && !bars(next, n)
+        };
+        let trials = (row.trials().map(|staged| &staged.release))
+            .chain(row.sealed().map(|sealed| &sealed.release));
+        for named in trials.filter(|named| opens(named)) {
+            want(kit, named.digest.as_str(), true);
+        }
+        for named in row.stands.iter().filter(|named| opens(named)) {
+            // The end of a recorded harm says that the release is right after all.
+            let harm = |head: &Head| {
+                let mut harms = head.frozen.iter().flat_map(Frozen::harms);
+                harms.any(|harm| harm == (kit, named.generation))
+            };
+            let harmed = old.is_some_and(harm) && !harm(next);
+            want(kit, named.digest.as_str(), harmed);
+        }
+        if let Some(new) = row
+            .stands
+            .as_ref()
+            .filter(|new| !stood.is_some_and(|old| same(new, old)))
+        {
+            want(kit, new.digest.as_str(), !rollback);
+        }
+        let fence = prev
+            .filter(|prev| direct_fence_opened(prev, row))
+            .and_then(|_| row.sealed().or_else(|| row.active()));
+        // A direct release that waits for its `activate` is another tree than the one that a stop leads back to.
+        for (new, old, back) in [
+            (row.sealed(), prev.and_then(Row::sealed), false),
+            (row.active(), prev.and_then(Row::active), rollback),
+        ] {
+            if let Some(new) = new.filter(|new| {
+                fence.is_some_and(|fence| same(&fence.release, &new.release))
+                    || !old.is_some_and(|old| {
+                        same(&new.release, &old.release) && new.manifest == old.manifest
+                    })
+            }) {
+                want(kit, new.release.digest.as_str(), !back);
+            }
+        }
+        for staged in row.trials() {
+            let old = prev
+                .into_iter()
+                .flat_map(Row::trials)
+                .find(|old| same(&old.release, &staged.release));
+            if !old.is_some_and(|old| old.hosts.contains(ALL) || staged.hosts.is_subset(&old.hosts))
+            {
+                want(kit, staged.release.digest.as_str(), true);
+            }
+        }
+    }
+    wanted
+}
+
+/// Newly exposed trees, including an earlier signed but unshown copy that a later
+/// command would replay. Refreshing a published head does not retest standing kits.
+fn owner_rows_for_head(
+    channel: &Channel,
+    next: &Head,
+    scratch: &Path,
+) -> Res<Option<crate::owner_rows::Hold>> {
+    use crate::owner_rows::Hold;
+    if !crate::door::guards(channel)? {
+        return Ok(None);
+    }
+    let old = shown(channel, scratch)?.and_then(|(head, _)| head.ok());
+    let mut wanted = Vec::new();
+    for ((kit, digest), fresh) in owner_rows_needed(old.as_ref(), next) {
+        if fresh || !crate::door::stood(channel, kit, digest)? {
+            wanted.push((kit, digest));
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let hold = Hold::open()?;
+    for (kit, digest) in wanted {
+        hold.require(kit, digest)?;
+    }
+    Ok(Some(hold))
+}
+
+/// The word of the door on the head with the text NEXT, which is about to replace the one that CHANNEL shows.
+pub fn proved(
+    channel: &Channel,
+    next: &Value,
+    scratch: &Path,
+) -> Res<Option<crate::owner_rows::Hold>> {
+    let next = parsed(next.clone())?;
+    if let Some(name) = &next.unknown {
+        return Err(format!(
+            "the head holds {name}, which this build cannot weigh"
+        ));
+    }
+    if next.source != channel.source {
+        return Err(format!("the head was signed for {}", next.source));
+    }
+    owner_rows_for_head(channel, &next, scratch)
+}
+
+fn direct_fence_opened(old: &Row, new: &Row) -> bool {
+    // Only compare fences for the same target. Expiry just removes an install.
+    fn target(row: &Row) -> Option<&Sealed> {
+        row.sealed().or_else(|| row.active())
+    }
+    target(old).zip(target(new)).is_some_and(|(old, new)| {
+        old.release.generation == new.release.generation && old.release.digest == new.release.digest
+    }) && old
+        .direct
+        .as_ref()
+        .zip(new.direct.as_ref())
+        .is_some_and(|(old, new)| old.fenced.keys().any(|host| !new.fenced.contains_key(host)))
+}
+
+#[cfg(test)]
+mod owner_rows_cases {
+    use super::*;
+
+    fn head(row: Row) -> Head {
+        Head {
+            kits: BTreeMap::from([("made".into(), row)]),
+            ..Head::default()
+        }
+    }
+
+    fn named(generation: u64) -> Named {
+        Named {
+            generation,
+            digest: format!("{generation:064x}"),
+        }
+    }
+
+    fn check(old: Option<&Head>, next: &Head, wanted: &[u64]) {
+        both(old, next, wanted, &[]);
+    }
+
+    /// PROOF: the releases that need the runner's record. FORMER: those for which an older signature is enough.
+    fn both(old: Option<&Head>, next: &Head, proof: &[u64], former: &[u64]) {
+        let of = |all: &[u64], fresh| -> Vec<_> {
+            all.iter().map(|n| (named(*n).digest, fresh)).collect()
+        };
+        let expected: BTreeMap<_, _> = of(proof, true)
+            .into_iter()
+            .chain(of(former, false))
+            .collect();
+        let seen: BTreeMap<_, _> = owner_rows_needed(old, next)
+            .into_iter()
+            .map(|((kit, digest), fresh)| {
+                assert_eq!(kit, "made");
+                (digest.to_owned(), fresh)
+            })
+            .collect();
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn the_end_of_a_freeze_asks_for_the_proof_of_each_trial_that_it_opens() {
+        let staged = Staged {
+            release: named(8),
+            hosts: BTreeSet::from(["one".into()]),
+            then: Vec::new(),
+            since: String::new(),
+            uses: 0,
+            rest: None,
+        };
+        let next = head(Row {
+            stands: Some(named(7)),
+            staged: Some(staged),
+            ..Row::default()
+        });
+        let mut old = next.clone();
+        old.frozen = Some(Frozen {
+            kits: BTreeSet::from(["made".into()]),
+            at: String::new(),
+            why: "maintenance".into(),
+        });
+        both(Some(&old), &next, &[8], &[7]);
+        both(Some(&next), &old, &[], &[]);
+    }
+
+    #[test]
+    fn checks_unshown_or_expanded_trial_and_promotion_not_renewal() {
+        let staged = Staged {
+            release: named(5),
+            hosts: BTreeSet::from(["one".into()]),
+            then: Vec::new(),
+            since: String::new(),
+            uses: 0,
+            rest: None,
+        };
+        let old = head(Row {
+            staged: Some(staged.clone()),
+            ..Row::default()
+        });
+        check(None, &old, &[5]);
+        check(Some(&old), &old, &[]);
+        let mut next = old.clone();
+        next.kits
+            .get_mut("made")
+            .unwrap()
+            .staged
+            .as_mut()
+            .unwrap()
+            .hosts
+            .insert(ALL.into());
+        check(Some(&old), &next, &[5]);
+        let promoted = head(Row {
+            stands: Some(staged.release),
+            ..Row::default()
+        });
+        check(Some(&next), &promoted, &[5]);
+    }
+
+    #[test]
+    fn checks_direct_install_activation_and_fence_relaxation() {
+        let release = named(7);
+        let sealed = Sealed {
+            release: release.clone(),
+            manifest: "made".into(),
+        };
+        let installed = head(Row {
+            direct: Some(Direct {
+                installs: Some(sealed.clone()),
+                ..Direct::default()
+            }),
+            ..Row::default()
+        });
+        let active = head(Row {
+            stands: Some(release),
+            direct: Some(Direct {
+                active: Some(sealed),
+                fenced: BTreeMap::from([("one".into(), "made".into())]),
+                ..Direct::default()
+            }),
+            ..Row::default()
+        });
+        check(None, &installed, &[7]);
+        check(Some(&installed), &active, &[7]);
+        check(Some(&active), &active, &[]);
+        let mut expanded = active.clone();
+        expanded
+            .kits
+            .get_mut("made")
+            .unwrap()
+            .direct
+            .as_mut()
+            .unwrap()
+            .fenced
+            .clear();
+        check(Some(&active), &expanded, &[7]);
+    }
+
+    #[test]
+    fn a_way_back_asks_whether_the_older_release_was_signed_ahead_of_the_door() {
+        let old = head(Row {
+            stands: Some(named(7)),
+            ..Row::default()
+        });
+        let mut restored = head(Row {
+            stands: Some(named(4)),
+            ..Row::default()
+        });
+        check(Some(&old), &restored, &[4]);
+        restored.kits.get_mut("made").unwrap().back = Some(Back {
+            generation: 8,
+            of: 7,
+            at: String::new(),
+            why: format!("{STOOD}made stop"),
+            beside: None,
+        });
+        both(Some(&old), &restored, &[], &[4]);
+    }
+}
+#[cfg(test)]
+mod door_cases {
+    use super::*;
+    use crate::door::made;
+
+    fn named(generation: u64, digest: &str) -> Named {
+        Named {
+            generation,
+            digest: digest.into(),
+        }
+    }
+
+    /// A channel whose kit stands at release 7, with release 4 of DIGEST ahead of it. ROW is changed by MORE.
+    fn standing(label: &str, digest: &str, more: impl FnOnce(&mut Row)) -> made::Bench {
+        let bench = made::Bench::new(label);
+        let source = bench.channel.source.clone();
+        let (kit, other) = (made::KIT, made::OTHER);
+        bench.release(4, digest);
+        bench.release(7, other);
+        let archive = format!("{kit}/archives/{}.tar.zst", "c".repeat(64));
+        bench.lay(&archive, &"made archive");
+        let ahead = named(4, digest);
+        let word = serde_json::json!({"source": source, "kit": kit, "release": 7, "ahead": ahead});
+        bench.lay(&format!("{kit}/stood/7.json"), &word);
+        bench.lay(&format!("{kit}/latest.json"), &bench.parcel(7, other));
+        let mut row = Row {
+            stands: Some(named(7, other)),
+            ..Row::default()
+        };
+        more(&mut row);
+        let now = rfc3339(SystemTime::now());
+        let head = Head {
+            serial: 5,
+            at: now.clone(),
+            expires: now,
+            source,
+            kits: BTreeMap::from([(kit.to_owned(), row)]),
+            ..Head::default()
+        };
+        bench.lay(HEAD, &head);
+        bench
+    }
+
+    fn stopped(bench: &made::Bench) -> (Res<String>, Head, u64) {
+        let channels = [bench.channel.clone()];
+        let done = stop(
+            &channels,
+            (&bench.key, None),
+            (made::KIT, Some(7)),
+            "made harm",
+            &bench.scratch,
+        );
+        let done = done.and_then(|done| match done.faults.is_empty() {
+            true => Ok(done.said.join("; ")),
+            false => Err(done.faults.join("; ")),
+        });
+        let (head, _) = read(&bench.channel, &bench.scratch).unwrap().unwrap();
+        let latest = bench
+            .channel
+            .parcel(made::KIT, "latest", &bench.scratch)
+            .unwrap();
+        (done, head, latest.unwrap().0.release.generation)
+    }
+
+    fn installed(row: &mut Row) {
+        let sealed = Sealed {
+            release: named(9, &"d".repeat(64)),
+            manifest: "e".repeat(64),
+        };
+        row.direct = Some(Direct {
+            installs: Some(sealed),
+            until: rfc3339(SystemTime::now() + LASTS),
+            fenced: BTreeMap::from([("one".to_owned(), "made".to_owned())]),
+            ..Direct::default()
+        });
+    }
+
+    /// The pointer and the head go back together, also while a direct release waits for its `activate`. That one reaches no further host.
+    #[test]
+    fn a_stop_leads_back_whole_to_a_tree_that_stood() {
+        if !crate::owner_rows::active() {
+            return;
+        }
+        for (label, more) in [("plain", (|_| ()) as fn(&mut Row)), ("direct", installed)] {
+            let bench = standing(&format!("stop-{label}"), made::FORMER, more);
+            let (done, head, latest) = stopped(&bench);
+            let row = &head.kits[made::KIT];
+            assert!(done.is_ok(), "{label}: {done:?}");
+            assert_eq!((row.stands_at(), latest), (4, 4), "{label}");
+            if let Some(direct) = &row.direct {
+                assert!(direct.fenced.contains_key("one"), "{label}");
+            }
+        }
+    }
+
+    /// Without a word for the older tree nothing moves but the freeze.
+    #[test]
+    fn a_stop_without_a_way_back_freezes_and_moves_no_pointer() {
+        if !crate::owner_rows::active() {
+            return;
+        }
+        let bench = standing("stop-unproved", &"f".repeat(64), |_| ());
+        let (done, head, latest) = stopped(&bench);
+        assert!(done.is_err());
+        assert_eq!((head.kits[made::KIT].stands_at(), latest), (7, 7));
+        assert!(head.frozen.is_some_and(|frozen| frozen.covers(made::KIT)));
+    }
+
+    /// A head that the door refuses for another reason leaves the pointer where it is.
+    #[test]
+    fn no_pointer_moves_ahead_of_a_head_that_cannot_be_signed() {
+        let bench = standing("behind", made::FORMER, |_| ());
+        let was = bench.all();
+        let (mut head, over) = current(&bench.channel, &bench.key, &bench.scratch)
+            .map(|(head, over)| (head.unwrap(), over))
+            .unwrap();
+        head.kits.get_mut(made::KIT).unwrap().stands = Some(named(4, made::FORMER));
+        let other = Row {
+            stands: Some(named(1, made::OTHER)),
+            ..Row::default()
+        };
+        head.kits.insert("other-kit".to_owned(), other);
+        let moves = [(made::KIT.to_owned(), named(4, made::FORMER))];
+        let done = sign_behind(
+            &bench.channel,
+            &bench.key,
+            &mut head,
+            over,
+            &moves,
+            &bench.scratch,
+        );
+        assert!(done.is_err());
+        assert_eq!(bench.all(), was);
+    }
+
+    /// A direct kit goes back to its older manifest while a later release waits for its `activate`.
+    #[test]
+    fn a_direct_way_back_needs_no_proof_beside_a_release_that_waits() {
+        let sealed = |n, digest: &str| Sealed {
+            release: named(n, digest),
+            manifest: format!("made-{n}"),
+        };
+        let head = |n, digest: &str, back: Option<Back>| {
+            let row = Row {
+                stands: Some(named(n, digest)),
+                direct: Some(Direct {
+                    installs: Some(sealed(9, &"d".repeat(64))),
+                    active: Some(sealed(n, digest)),
+                    ..Direct::default()
+                }),
+                back,
+                ..Row::default()
+            };
+            Head {
+                kits: BTreeMap::from([(made::KIT.to_owned(), row)]),
+                ..Head::default()
+            }
+        };
+        let stop = Back {
+            generation: 8,
+            of: 7,
+            at: String::new(),
+            why: String::new(),
+            beside: None,
+        };
+        let (old, next) = (
+            head(7, made::OTHER, None),
+            head(4, made::FORMER, Some(stop)),
+        );
+        let needed: Vec<_> = owner_rows_needed(Some(&old), &next).into_iter().collect();
+        assert_eq!(needed, [((made::KIT, made::FORMER), false)]);
+    }
+
+    /// A full head cuts the reason of a stop to nothing. The way back keeps its word.
+    #[test]
+    fn a_way_back_is_known_without_its_reason() {
+        let row = |n, digest: &str| Row {
+            stands: Some(named(n, digest)),
+            ..Row::default()
+        };
+        let head = |row| Head {
+            kits: BTreeMap::from([(made::KIT.to_owned(), row)]),
+            ..Head::default()
+        };
+        let old = head(row(7, made::OTHER));
+        let mut next = row(4, made::FORMER);
+        next.back = Some(Back {
+            generation: 8,
+            of: 7,
+            at: String::new(),
+            why: String::new(),
+            beside: None,
+        });
+        let next = head(next);
+        let needed: Vec<_> = owner_rows_needed(Some(&old), &next).into_iter().collect();
+        assert_eq!(needed, [((made::KIT, made::FORMER), false)]);
+    }
+
+    #[test]
+    fn a_trial_is_stopped_also_where_what_stands_cannot_be_signed_again() {
+        let bench = made::Bench::new("halt");
+        bench.release(1, made::OTHER);
+        let mut row = Row {
+            stands: Some(named(1, made::OTHER)),
+            ..Row::default()
+        };
+        let done = halt(
+            &bench.channel,
+            &bench.key,
+            made::KIT,
+            &mut row,
+            (3, &BTreeSet::new()),
+            ("made", None),
+            &bench.scratch,
+        );
+        if crate::owner_rows::active() {
+            done.unwrap();
+            assert!(row.halted(3));
+        }
+        assert!(bench
+            .bytes(&format!("{}/releases/4.json", made::KIT))
+            .is_none());
+    }
+
+    /// A head that opens a tree, and one that says of it only what the channel shows already.
+    #[test]
+    fn a_head_is_read_against_the_one_that_it_replaces() {
+        let bench = made::Bench::new("head");
+        let stands = |n, digest: &str| {
+            let row = Row {
+                stands: Some(named(n, digest)),
+                ..Row::default()
+            };
+            let kits = BTreeMap::from([(made::KIT.to_owned(), row)]);
+            Head {
+                source: bench.channel.source.clone(),
+                kits,
+                ..Head::default()
+            }
+        };
+        bench.lay(HEAD, &stands(7, made::OTHER));
+        let put = |head: &Head| bench.channel.put(&bench.sealed(head), HEAD, When::Always);
+        assert_eq!(
+            put(&stands(7, made::OTHER)).is_ok(),
+            crate::owner_rows::active()
+        );
+        let was = bench.all();
+        assert!(put(&stands(8, made::OTHER)).is_err());
+        assert_eq!(bench.all(), was);
+    }
+}
+
 /// Signs HEAD under the next serial and lays it in the channel. The publisher's copy goes first, so the next
 /// call goes on from here where this one ends before the channel has it.
 pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch: &Path) -> Res<()> {
+    head.settle();
+    let _rows = owner_rows_for_head(channel, head, scratch)?;
     let file = sealed(channel, key, head, scratch)?;
     let own = saved(channel, key).ok().flatten();
     save(channel, key, own.as_ref(), head)?;
     put(channel, &file, over)
+}
+
+/// Signs HEAD as `sign` does, and moves `latest.json` of each of MOVES ahead of that for a build that reads no head. No pointer moves before
+/// the very bytes of the head have passed the door.
+fn sign_behind(
+    channel: &Channel,
+    key: &Path,
+    head: &mut Head,
+    over: When,
+    moves: &[(String, Named)],
+    scratch: &Path,
+) -> Res<()> {
+    let _word = match moves.is_empty() {
+        true => None,
+        false => weighed(channel, key, head, scratch)?,
+    };
+    for (kit, named) in moves {
+        // Another kit of this pass can have left its own text in that file.
+        channel.numbered(kit, named, scratch)?;
+        let file = scratch.join(format!("{kit}.releases.{}.json", named.generation));
+        let latest = format!("{kit}/latest.json");
+        let over = channel.version(&latest, scratch)?;
+        if !channel.put(&file, &latest, over)? {
+            return Err(
+                "another call changed the newest release meanwhile. Run this one again".into(),
+            );
+        }
+    }
+    sign(channel, key, head, over, scratch)
+}
+
+/// The word of the door on HEAD as `sign` would write it. It writes nothing.
+fn weighed(
+    channel: &Channel,
+    key: &Path,
+    head: &Head,
+    scratch: &Path,
+) -> Res<Option<crate::owner_rows::Hold>> {
+    let file = sealed(channel, key, &mut head.clone(), scratch)?;
+    crate::door::enters(channel, &file, HEAD)
 }
 
 /// The same with the channel first. A call that fails leaves no copy here that a later call of another act would bring into force. The answer is
@@ -1470,6 +2060,8 @@ pub fn sign_there(
     over: When,
     scratch: &Path,
 ) -> Res<Option<String>> {
+    head.settle();
+    let _rows = owner_rows_for_head(channel, head, scratch)?;
     let file = sealed(channel, key, head, scratch)?;
     let Err(why) = put(channel, &file, over) else {
         return Ok(copied(channel, key, head));
@@ -2764,13 +3356,34 @@ fn step(
     }
     let frozen = head.frozen.clone();
     let mut changed = false;
+    let mut rows = None;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
+    let mut moves = Vec::new();
     let mut waiting = BTreeMap::new();
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
         let waited = row.sealed().is_some();
-        let (other, lines) = direct::pass((channel, Some(key)), kit, row, seen, scratch);
+        let mut after = row.clone();
+        let (mut other, mut lines) =
+            direct::pass((channel, Some(key)), kit, &mut after, seen, scratch);
+        if let Some(sealed) =
+            (after.sealed().or_else(|| after.active())).filter(|_| direct_fence_opened(row, &after))
+        {
+            // Do not let a missing receipt for a direct release stall another kit.
+            let hold = rows.get_or_insert_with(|| crate::owner_rows::Hold::of(channel));
+            if let Err(why) = hold
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|hold| hold.require(kit, &sealed.release.digest))
+            {
+                lines = vec![format!("{kit}: a direct fence stays: {why}")];
+                other = false;
+            }
+        }
+        if other {
+            *row = after;
+        }
         if waited && row.sealed().is_none() {
             ended.insert(kit.clone());
         }
@@ -2791,6 +3404,19 @@ fn step(
                 Stage::Lapsed { .. } => Some(false),
                 _ => None,
             };
+            // A held promotion does not stop other trials, rollbacks, or head renewal.
+            // Before go_on: its last stage writes latest.json before signing the head.
+            if goes.is_some() && !frozen.as_ref().is_some_and(|frozen| holds(&frozen)) {
+                let hold = rows.get_or_insert_with(|| crate::owner_rows::Hold::of(channel));
+                if let Err(why) = hold
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|hold| hold.require(kit, &staged.release.digest))
+                {
+                    said.push(format!("{name} waits: {why}"));
+                    continue;
+                }
+            }
             let moved = match judged {
                 Stage::Waits(waits) => {
                     let mine: BTreeSet<_> = waits.iter().filter_map(Wait::host).collect();
@@ -2844,6 +3470,10 @@ fn step(
                 Ok(word) => {
                     said.push(format!("{name} {word}"));
                     freed.extend(goes.map(|passed| (kit.clone(), passed)));
+                    if new.stands_at() != row.stands_at() {
+                        moves.retain(|(of, _): &(String, Named)| of != kit);
+                        moves.extend(new.stands.clone().map(|named| (kit.clone(), named)));
+                    }
                     *row = new;
                     changed = true;
                 }
@@ -2861,14 +3491,14 @@ fn step(
     said.extend(next.map(|line| format!("{source}: {line}")));
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
     if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
-        sign(channel, key, &mut head, over, scratch)?;
+        sign_behind(channel, key, &mut head, over, &moves, scratch)?;
         said.push(format!("{source}: head {} is signed", head.serial));
     }
     Ok(())
 }
 
 // Behind its last stage a release stands for every host. An earlier build of the store reads `latest.json` alone,
-// so it meets no release on trial.
+// so it meets no release on trial. `sign_behind` moves that one.
 fn go_on(
     channel: &Channel,
     key: &Path,
@@ -2890,13 +3520,6 @@ fn go_on(
         return Ok("is on no trial".into());
     };
     channel.numbered(kit, &staged.release, scratch)?;
-    let file = scratch.join(format!("{kit}.releases.{}.json", staged.release.generation));
-    let latest = format!("{kit}/latest.json");
-    // `channel.put` updates `latest` only if its version still matches `over`.
-    let over = channel.version(&latest, scratch)?;
-    if !channel.put(&file, &latest, over)? {
-        return Err("another call changed the newest release meanwhile. Run this one again".into());
-    }
     stand(channel, key, kit, row, (staged.release, harm), scratch)?;
     Ok("stands".into())
 }
@@ -2930,7 +3553,7 @@ pub fn stand(
     Ok(())
 }
 
-// AHEAD, which stood ahead of OF, takes its place. `latest.json` follows for a build that reads no head.
+// AHEAD, which stood ahead of OF, takes its place. `sign_behind` moves `latest.json`.
 fn stop_stands(
     channel: &Channel,
     key: &Path,
@@ -2940,12 +3563,6 @@ fn stop_stands(
     (why, at): (&str, Option<SystemTime>),
     scratch: &Path,
 ) -> Res<()> {
-    let file = scratch.join(format!("{kit}.releases.{}.json", ahead.generation));
-    let latest = format!("{kit}/latest.json");
-    let over = channel.version(&latest, scratch)?;
-    if !channel.put(&file, &latest, over)? {
-        return Err("another call changed the newest release meanwhile. Run this one again".into());
-    }
     row.stands = Some(ahead);
     let (all, why) = (BTreeSet::from([ALL.to_owned()]), format!("{STOOD}{why}"));
     halt(channel, key, kit, row, (of, &all), (&why, at), scratch)
@@ -3371,6 +3988,7 @@ fn stop_one(
     let held =
         strange(channel, key, scratch).map(|other| head.hold(BTreeSet::new(), Some(&other), why));
     let held = held.map_or(String::new(), |held| format!(". The channel is {held}"));
+    let before = head.clone();
     let row = head.kits.entry(kit.to_owned()).or_default();
     let of = match meant {
         None => row.only()?.map(|staged| staged.release.generation),
@@ -3393,6 +4011,7 @@ fn stop_one(
     let way = stood.map(|stands| back::ahead_of(channel, kit, (row, &stands), scratch));
     let way = way.transpose()?;
     let installs = (row.sealed()).is_some_and(|sealed| sealed.release.generation == of);
+    let mut moves = Vec::new();
     let mut word = format!("release {of} is stopped");
     if installs {
         row.direct = row.direct.take().and_then(Direct::settled);
@@ -3419,6 +4038,12 @@ fn stop_one(
         ..
     }) = way
     {
+        // Where the release ahead may not stand again, the stop freezes the kit, as it does without a way back.
+        if let Some(Err(why)) = (to.as_ref()).map(|to| crate::door::known(channel, kit, &to.digest))
+        {
+            said.push(why);
+            to = None;
+        }
         if let Some(ahead) = &to {
             match direct::ends((channel, Some(key)), kit, (row, of), ahead, scratch) {
                 Ok(why) => said.extend(why),
@@ -3491,9 +4116,12 @@ fn stop_one(
             // The first direct release is the one whose manifest has words on the release ahead of it.
             direct.by = ended.filter(|_| direct.active.is_none());
             direct.since = rfc3339(SystemTime::now());
-            // The fences were for the release that ends here.
-            direct.fenced.clear();
+            // The fences are those of the last `ship --direct`. Where that release still waits, they stay.
+            if direct.installs.is_none() {
+                direct.fenced.clear();
+            }
         }
+        moves.push((kit.to_owned(), to.clone()));
         stop_stands(channel, key, kit, row, (of, to), (why, at), scratch)?;
         word += &format!(
             ", which stood. Release {}, which stood ahead of it, is in force again, and each host goes back at its next pass unless something \
@@ -3528,7 +4156,19 @@ fn stop_one(
         )
     });
     word += &frozen.unwrap_or(held);
-    sign(channel, key, &mut head, over, scratch)?;
+    if let (false, Err(no)) = (moves.is_empty(), weighed(channel, key, &head, scratch)) {
+        if !crate::door::waits(&no) {
+            return Err(no);
+        }
+        // The way back cannot be signed, and nothing has moved. So the harmful release reaches no new host.
+        let mut head = before;
+        let frozen = head.hold_harm(kit, of, why);
+        sign(channel, key, &mut head, over, scratch)?;
+        return Err(format!(
+            "release {of} goes on at each host that has it, and no new host takes it, since the kit is {frozen}. {no}"
+        ));
+    }
+    sign_behind(channel, key, &mut head, over, &moves, scratch)?;
     Ok(Some((word, Some((of, stands)))))
 }
 
@@ -3577,7 +4217,11 @@ fn halt(
     let now = SystemTime::now();
     let at = rfc3339(at.unwrap_or(now));
     let generation = match &row.stands {
-        Some(stands) => again(channel, key, kit, stands, of, rfc3339(now), scratch)?,
+        Some(stands) => match again(channel, key, kit, stands, of, rfc3339(now), scratch) {
+            // The stop counts without a new number for what stands.
+            Err(why) if crate::door::waits(&why) => of,
+            done => done?,
+        },
         None => of,
     };
     // An earlier release that ran at one of these hosts can be the cause.

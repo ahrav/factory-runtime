@@ -8,6 +8,7 @@ mod check;
 mod deployment;
 mod diff;
 mod direct;
+mod door;
 mod durable;
 mod earlier;
 mod facts;
@@ -20,8 +21,10 @@ mod lapse;
 mod late;
 mod lay;
 mod looked;
+mod mail;
 mod modes;
 mod owed;
+mod owner_rows;
 mod pass;
 mod procs;
 mod rotate;
@@ -111,6 +114,9 @@ At the publisher:
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
                  [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
+  kit-store stage MAIL.json KEY INBOX KIT DIGEST [--ask FORM]
+                                                 lay the tree that waits in INBOX in the trusted runner's bucket, and ask
+                                                 for a play of FORM. It signs and ships nothing
   kit-store gate INBOX CHANNEL.json KEY [--expected FILE] [--check PROGRAM [--within SECONDS]]
                                                  ship each candidate that nothing holds, and write the outcome beside
                                                  it; a timer calls this. It hands in the approved trees of FILE that
@@ -515,6 +521,20 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
     };
     let place = gate::hand_in_as(Path::new(inbox), Path::new(tree), candidate, open)?;
     say(&place.display().to_string());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn stage(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let form = option(&mut words, "--ask")?;
+    let [mail, key, inbox, kit, digest] = words[..] else {
+        return usage();
+    };
+    let mail = files::read(Path::new(mail))?;
+    let (key, inbox) = (Path::new(key), Path::new(inbox));
+    for line in within(|scratch| mail::stage(mail, key, inbox, (kit, digest), form, scratch))? {
+        say(&line);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1052,7 +1072,14 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let tree = std::fs::canonicalize(tree).at(tree)?;
             say(&deployment::bundle::digest(&tree).at(tree.display())?);
         }
+        ["owner-rows-check", kit, digest] => return Ok(owner_rows::command(kit, digest)),
+        ["owner-rows-mode"] => say(if owner_rows::active() {
+            owner_rows::ROOT
+        } else {
+            "disabled"
+        }),
         ["hand-in", rest @ ..] => return hand_in(rest),
+        ["stage", rest @ ..] => return stage(rest),
         ["gate", rest @ ..] => return gate(rest),
         ["help" | "--help" | "-h"] => say(USAGE),
         _ => return usage(),

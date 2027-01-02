@@ -183,7 +183,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Res<Vec<u8>> {
+pub fn unhex(text: &str) -> Res<Vec<u8>> {
     let pair = |at: usize| text.get(at..at + 2);
     (0..text.len())
         .step_by(2)
@@ -197,7 +197,9 @@ fn unhex(text: &str) -> Res<Vec<u8>> {
 
 /// The key pair in the file KEY.
 pub fn pair(key: &Path) -> Res<Ed25519KeyPair> {
-    Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())
+    let pair = Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
+    crate::door::may_sign(&public(&pair))?;
+    Ok(pair)
 }
 
 /// The public half of PAIR as a channel names it.
@@ -250,6 +252,16 @@ fn run(command: &mut Command) -> Res<Vec<u8>> {
         out.status,
         last.trim()
     ))
+}
+
+/// Unpacks the archive FILE into the directory TREE.
+pub fn unpack_to(file: &Path, tree: &Path) -> Res<()> {
+    run(Command::new("tar")
+        .args(["--zstd", "--no-same-owner", "--preserve-permissions", "-xf"])
+        .arg(file)
+        .arg("-C")
+        .arg(tree))
+    .map(|_| ())
 }
 
 // The same tree gives the same archive.
@@ -419,8 +431,13 @@ impl Channel {
     }
 
     /// Copies FROM to the object NAME, where WHEN holds. The answer is false where it does not, and
-    /// the object then stays.
+    /// the object then stays. The door reads FROM first.
     pub fn put(&self, from: &Path, name: &str, when: When) -> Res<bool> {
+        let _word = crate::door::enters(self, from, name)?;
+        self.write_raw(from, name, when)
+    }
+
+    fn write_raw(&self, from: &Path, name: &str, when: When) -> Res<bool> {
         let Some((bucket, prefix)) = self.bucket() else {
             let to = Path::new(&self.source).join(name);
             fs::metadata(&self.source).at(&self.source)?;
@@ -564,7 +581,7 @@ impl Channel {
         Ok(version.map(|version| (self.signed_text(&file, what), version)))
     }
 
-    fn opened<T: DeserializeOwned>(&self, file: &Path, what: &str) -> Res<T> {
+    pub fn opened<T: DeserializeOwned>(&self, file: &Path, what: &str) -> Res<T> {
         serde_json::from_str(&self.signed_text(file, what)?).at(what)
     }
 
@@ -724,12 +741,7 @@ impl Channel {
         let tree = scratch.join(format!("{kit}.{}.tree", parcel.release.generation));
         files::remove(&tree)?;
         files::directory(&tree)?;
-        let unpacked = run(Command::new("tar")
-            .args(["--zstd", "--no-same-owner", "--preserve-permissions", "-xf"])
-            .arg(&file)
-            .arg("-C")
-            .arg(&tree));
-        unpacked.map_err(|why| match broken(&file, scratch) {
+        unpack_to(&file, &tree).map_err(|why| match broken(&file, scratch) {
             true => Miss::Release(format!("its archive does not unpack: {why}")),
             false => Miss::Road(why),
         })?;
@@ -767,8 +779,12 @@ impl Channel {
         admits(kit, wanted.contract, &wanted.checks)?;
         self.pair(key)?;
         let tree = &fs::canonicalize(tree).at(tree.display())?;
-        let wanted = Shipment { tree, ..wanted };
         let digest = may_ship(tree, key, wanted.open)?;
+        let tree = &crate::owner_rows::pinned(tree, &digest, scratch)?;
+        if crate::owner_rows::active() && holds_key(tree, key)? {
+            return Err("a file of the pinned tree is the private key".into());
+        }
+        let wanted = Shipment { tree, ..wanted };
         if wanted.candidate.is_some_and(|of| of.digest != digest) {
             return Err(format!("{kit}: its tree changed while it was checked"));
         }
@@ -1251,6 +1267,7 @@ impl Channel {
         if matches!(self.version(&archive, scratch)?, When::Absent) {
             return Ok(Entered::Send(last));
         }
+        let _rows = crate::door::proof(self, kit, digest)?;
         let mut parcel = Parcel {
             release,
             archive: sent.archive,
@@ -1463,6 +1480,11 @@ impl Channel {
 
     /// Deletes the object NAME, in a bucket each version of it as well.
     fn purge(&self, name: &str) -> Res<()> {
+        crate::door::leaves(self, name)?;
+        self.purge_raw(name)
+    }
+
+    fn purge_raw(&self, name: &str) -> Res<()> {
         let Some((bucket, prefix)) = self.bucket() else {
             let place = Path::new(&self.source).join(name);
             // A write that was cut off ahead of its rename left the bytes under a name of its own.
@@ -2119,5 +2141,63 @@ fn widest(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Release {
         ready_at: rfc3339(SystemTime::now()),
         checks: checks.clone(),
         more: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod door_cases {
+    use super::*;
+    use crate::door::{self, made};
+
+    /// A whole `ship` of a tree that nobody proved leaves the channel as it was.
+    #[test]
+    fn a_ship_without_a_proof_writes_nothing() {
+        let bench = made::Bench::new("ship");
+        let tree = bench.top.join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("README"), "made tree").unwrap();
+        let wanted = Shipment {
+            kit: made::KIT,
+            contract: "v1",
+            checks: BTreeSet::from(["starts".to_owned()]),
+            tree: &tree,
+            open: true,
+            from: "",
+            holds: BTreeSet::new(),
+            candidate: None,
+            note: None,
+            beside: &[],
+            again: None,
+            still: None,
+        };
+        let plan = Plan {
+            stages: Vec::new(),
+            uses: 0,
+            rest: None,
+            urgent: None,
+            check: None,
+        };
+        let why = bench
+            .channel
+            .ship(&bench.key, wanted, &plan, &bench.scratch)
+            .unwrap_err();
+        assert_eq!(door::waits(&why), crate::owner_rows::active(), "{why}");
+        assert!(bench.all().is_empty());
+    }
+
+    #[test]
+    fn an_archive_alone_leaves_a_live_channel() {
+        let bench = made::Bench::new("purge");
+        bench.release(3, made::FORMER);
+        let archive = format!("{}/archives/{}.tar.zst", made::KIT, "c".repeat(64));
+        bench.lay(&archive, &"made");
+        let record = format!("{}/releases/3.json", made::KIT);
+        assert!(bench.channel.purge(&record).is_err());
+        assert!(bench.bytes(&record).is_some());
+        let gone = bench.channel.purge(&archive).is_ok();
+        assert_eq!(
+            (gone, bench.bytes(&archive).is_none()),
+            (crate::owner_rows::active(), crate::owner_rows::active())
+        );
     }
 }

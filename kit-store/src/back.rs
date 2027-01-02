@@ -135,6 +135,15 @@ fn word(channel: &Channel, kit: &str, release: u64, scratch: &Path) -> Res<(Opti
     Ok((ahead.ok().filter(own), When::Still(version)))
 }
 
+/// The kit of the signed word in FILE and the tree that it leads back to.
+pub fn leads(channel: &Channel, file: &Path, name: &str) -> Res<(String, String)> {
+    let word: Ahead = channel.opened(file, name)?;
+    match word.source == channel.source {
+        true => Ok((word.kit, word.ahead.digest)),
+        false => Err(format!("{name} was signed for {}", word.source)),
+    }
+}
+
 fn lay(channel: &Channel, key: &Path, ahead: &Ahead, over: When, scratch: &Path) -> Res<()> {
     let name = object(&ahead.kit, ahead.release);
     let file = scratch.join("ahead");

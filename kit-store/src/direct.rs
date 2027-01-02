@@ -962,9 +962,13 @@ pub fn ship(
         ));
     }
     let begun = rfc3339(SystemTime::now());
-    let tree = &fs::canonicalize(asked.tree).at(asked.tree.display())?;
+    let source = &fs::canonicalize(asked.tree).at(asked.tree.display())?;
+    let digest = &*may_ship(source, key, asked.open)?;
+    let tree = &crate::owner_rows::pinned(source, digest, scratch)?;
+    if crate::owner_rows::active() && channel::holds_key(tree, key)? {
+        return Err("a file of the pinned tree is the private key".into());
+    }
     let asked = Asked { tree, ..asked };
-    let digest = &*may_ship(tree, key, asked.open)?;
     let seen = head::look_with(channel, key, scratch)?;
     if let Some(host) = refuses(&seen) {
         return Err(format!(
@@ -1049,7 +1053,8 @@ pub fn ship(
         let mut head = head.ok_or("the channel has no head any more")?;
         looked::takes(passed, &act, &[state(&head).unwrap_or_default()])?;
         let again = Some(manifest.release);
-        if may_ship(tree, key, asked.open)? != digest
+        // The modes of the source are the author's word on disclosure. The checked copy is private by design.
+        if may_ship(source, key, asked.open)? != digest
             || drawn(stops, &head, &asked, again)? != manifest
         {
             return Err("its tree or its channel changed behind the check by two roles".into());
@@ -1062,6 +1067,7 @@ pub fn ship(
         if let Some(word) = channel.known(key, kit, (digest, &begun), last, scratch)?.1 {
             return Err(word);
         }
+        let _rows = crate::door::proof(channel, kit, digest)?;
         let text = manifest.text()?;
         let sealed = Sealed {
             release: Named {
@@ -2265,6 +2271,7 @@ pub fn activate(
     let (sealed, _, act, open) = due(&place, &head, (kit, n, why), scratch).at(kit)?;
     open.map_or(Ok(()), Err)?;
     looked::takes(passed, &act, &[state(&head)])?;
+    let _rows = crate::door::proof(channel, kit, &sealed.release.digest)?;
     if let Some(passed) = passed {
         passed.lay(channel, key, scratch)?;
     }
@@ -2827,4 +2834,91 @@ pub fn found(
         })
     };
     own.map(direct).transpose()
+}
+
+/// A manifest as the door reads it.
+#[cfg(test)]
+pub fn made_manifest(source: &str, kit: &str, release: u64, digest: &str) -> serde_json::Value {
+    let range: Range = [1, 1];
+    let forms = Forms {
+        reads: range,
+        writes: 1,
+    };
+    let recovery = Way {
+        release: 1,
+        digest: String::new(),
+        speaks: 1,
+        hears: range,
+        reads: range,
+        build: "made".into(),
+        running: None,
+    };
+    let said = Said {
+        speaks: 1,
+        hears: range,
+        with: BTreeSet::new(),
+        state: forms,
+        recovery,
+        place: String::new(),
+        launchers: BTreeSet::new(),
+        targets: Targets::default(),
+        sites: BTreeMap::new(),
+        build: "made".into(),
+        running: None,
+        author: "made".into(),
+    };
+    let manifest = Manifest {
+        form: 1,
+        source: source.into(),
+        kit: kit.into(),
+        release,
+        digest: digest.into(),
+        contract: "v1".into(),
+        checks: BTreeSet::new(),
+        files: BTreeSet::new(),
+        said,
+    };
+    serde_json::to_value(manifest).unwrap()
+}
+
+#[cfg(test)]
+mod door_cases {
+    use super::*;
+    use crate::door::made;
+
+    /// The two repairs of a direct release leave the channel as it was where nobody proved the tree.
+    #[test]
+    fn a_repair_writes_only_what_stood_ahead_of_the_door() {
+        for (label, digest, goes) in [
+            ("new", made::OTHER, false),
+            ("former", made::FORMER, crate::owner_rows::active()),
+        ] {
+            let bench = made::Bench::new(&format!("repair-{label}"));
+            let (channel, key, scratch) = (&bench.channel, &bench.key, &bench.scratch);
+            bench.release(3, digest);
+            let named = Named {
+                generation: 3,
+                digest: digest.into(),
+            };
+            let was = bench.all();
+            assert_eq!(
+                newest(channel, made::KIT, &named, scratch).is_ok(),
+                goes,
+                "{label}"
+            );
+            assert_eq!(bench.all() != was, goes, "latest, {label}");
+
+            let was = bench.all();
+            let text = made_manifest(&channel.source, made::KIT, 3, digest).to_string();
+            let sealed = Sealed {
+                release: named,
+                manifest: sum(&text).unwrap(),
+            };
+            let copy = copy(channel, key, &sealed).unwrap().0;
+            files::directory(files::directory_of(&copy)).unwrap();
+            files::write(&copy, text.as_bytes(), 0o600).unwrap();
+            let _ = again(channel, key, made::KIT, &sealed, scratch);
+            assert_eq!(bench.all() != was, goes, "manifest, {label}");
+        }
+    }
 }

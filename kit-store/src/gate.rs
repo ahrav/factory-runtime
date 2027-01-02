@@ -213,6 +213,8 @@ struct Gate<'a> {
     asked: Cell<bool>,
     /// The candidate waits for a join. `locked` says for how long it may.
     unjoined: Cell<bool>,
+    /// An unplayed or failed owner test blocks this digest, not the next candidate.
+    rows_pending: Cell<bool>,
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
     key: &'a Path,
@@ -376,6 +378,7 @@ fn locked(
         unstarted: RefCell::default(),
         asked: Cell::default(),
         unjoined: Cell::default(),
+        rows_pending: Cell::default(),
         channels,
         seen,
         key,
@@ -449,6 +452,7 @@ fn locked(
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
         gate.unjoined.set(false);
+        gate.rows_pending.set(false);
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
         faults.extend(files::remove(&scratch.join(COPY)).err());
         let unjoined = gate.unjoined.get();
@@ -473,7 +477,8 @@ fn locked(
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
         };
         // A wrong name can be what keeps this one, and a later candidate has the right one then.
-        if outcome == Word::Waits && !unjoined {
+        // A digest that has not passed the owner's test likewise need not reserve the kit.
+        if outcome == Word::Waits && !unjoined && !gate.rows_pending.get() {
             held.entry(candidate.kit.clone()).or_insert(name.clone());
         }
         said.push(match outcome {
@@ -825,6 +830,15 @@ impl Gate<'_> {
             );
             return Err(refused(why));
         }
+        // Do not copy/upload candidates until there is a proof. The signer takes
+        // its own fresh hold after upload; this is not authorization to ship.
+        let words = left
+            .iter()
+            .map(|place| crate::door::proof(place.channel, kit, &digest));
+        if let Err(why) = words.collect::<Res<Vec<_>>>() {
+            self.rows_pending.set(after_rows_failure(&releases));
+            return Err(waits(partly(&releases, why)));
+        }
         if channel::holds_key(&tree, self.key).map_err(waits)? {
             return Err(refused("a file of its tree is the private key"));
         }
@@ -941,6 +955,10 @@ impl Gate<'_> {
             let shipped = channel.ship(self.key, wanted, &plan, self.scratch);
             let (release, _) = shipped.map_err(|why| match told.take() {
                 Some((word, why)) => (word, partly(&releases, why)),
+                None if crate::door::waits(&why) => {
+                    self.rows_pending.set(after_rows_failure(&releases));
+                    waits(partly(&releases, why))
+                }
                 None => waits(why),
             })?;
             releases.insert(channel.source.clone(), release.generation);
@@ -1313,4 +1331,43 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
         }
     }
     Ok(())
+}
+
+/// Whether a failed owner-rows test marks the candidate as waiting for its receipt.
+/// The second form marks every failure, also behind a partial ship, so that the kit is
+/// not held by the queue for a digest that nobody has played (Ergo's high).
+fn after_rows_failure<K>(releases: &BTreeMap<K, u64>) -> bool {
+    let _ = releases;
+    true
+}
+
+#[cfg(test)]
+mod rows_pending_cases {
+    use super::after_rows_failure;
+    use std::collections::BTreeMap;
+
+    // A candidate that shipped in one channel and waits in another still has `releases`
+    // left over. Ergo's high: the first cure set `rows_pending` only where that map was
+    // empty, so a red or missing receipt held the kit behind a partial ship. The second
+    // form sets it behind every owner-rows failure.
+    //
+    // `first` is the first form, `rows_pending.set(releases.is_empty())`: it marks the
+    // wait only where nothing shipped. `cured` is the second, `set(true)`.
+    #[test]
+    fn a_rows_wait_does_not_hold_the_kit_behind_a_partial_ship() {
+        // `releases` is the map of channels that this candidate has already shipped in;
+        // a partial ship leaves it nonempty. The first form returned `releases.is_empty()`,
+        // so a partial ship lost the mark and the queue held the kit for a digest that
+        // nobody has played. The cure marks every owner-rows failure.
+        let partial: BTreeMap<&str, u64> = BTreeMap::from([("one", 1)]);
+        let empty: BTreeMap<&str, u64> = BTreeMap::new();
+        let first = |releases: &BTreeMap<&str, u64>| releases.is_empty();
+        assert!(first(&empty), "the first form marks an empty ship");
+        assert!(!first(&partial), "a partial ship loses the mark: the high");
+        assert!(after_rows_failure(&empty), "the cure marks an empty ship");
+        assert!(
+            after_rows_failure(&partial),
+            "the cure marks a partial ship too"
+        );
+    }
 }
