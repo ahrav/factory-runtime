@@ -32,7 +32,7 @@ use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOpt
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File, Permissions, TryLockError};
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
@@ -47,7 +47,9 @@ pub const META: &str = ".kit/";
 /// publisher read it. What differs there at its first lay is the campaign's later change.
 const AS_STANDS: &str = ".kit/as-stands";
 /// The release's own test of the moment. Each join with a `tree` asks it ahead of its own `ready`.
-const OWN_READY: &str = ".kit/ready";
+pub const OWN_READY: &str = ".kit/ready";
+/// What the last line of that test opens with where its answer holds only under a lock. The path of the lock follows.
+const HOLD: &str = "hold: ";
 /// The words a status gives of a list of files.
 pub const NAMED: usize = 5;
 /// The record keeps the first 2,000 Unicode scalar values of `why`.
@@ -1173,6 +1175,22 @@ fn ask_with(
     })
 }
 
+/// The lock at PATH, a file or a directory, held alone. The other word says why not.
+fn held_alone(path: &Path) -> Res<Result<File, String>> {
+    let shown = path.display();
+    // An open of a pipe would wait for its other end.
+    let kind = path.metadata().at(&shown)?;
+    if !kind.is_file() && !kind.is_dir() {
+        return Err(format!("{shown}: no file and no directory, so no lock"));
+    }
+    let file = File::open(path).at(&shown)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Ok(file)),
+        Err(TryLockError::WouldBlock) => Ok(Err(format!("another program holds {shown}"))),
+        Err(TryLockError::Error(fault)) => Err(format!("{shown}: {fault}")),
+    }
+}
+
 /// `bounded` redirects stdout and stderr to `log`. When it observes the child's exit, or that elapsed time exceeds `limit`, it
 /// attempts to send SIGKILL to the child's process group. It returns the exit status or the stop reason, along with up to the
 /// last LINES lines of the output. A failed spawn is an error.
@@ -1601,14 +1619,16 @@ pub fn lay(
     if let Some(why) = said() {
         return Ok(Lay::Waits(why));
     }
-    let ready = || -> Res<Option<String>> {
+    // The lock that the release's own test names. It is held up to the end of this lay, a way back included.
+    let mut hold = None;
+    let mut ready = || -> Res<Option<String>> {
         if steps.is_empty() {
             return Ok(None);
         }
         let brought = tree.join(OWN_READY);
         let brought = files::seen(&brought)?.map(|_| brought);
         let joined = join.ready.as_ref().map(|_| checks.join("ready"));
-        let tests: Vec<_> = brought.into_iter().chain(joined).collect();
+        let tests: Vec<_> = brought.iter().cloned().chain(joined).collect();
         if tests.is_empty() {
             return Ok(None);
         }
@@ -1626,6 +1646,20 @@ pub fn lay(
         let to = (tree, number, "");
         let most = (&*top.scratch(), READY, LINES);
         for test in &tests {
+            let said = match ask_with(test, dir, to, diff, most, &more)? {
+                Err(why) => return Ok(Some(why)),
+                Ok(said) => said,
+            };
+            let lock = said.lines().last().and_then(|last| last.strip_prefix(HOLD));
+            let Some(lock) = lock.filter(|_| hold.is_none() && Some(test) == brought.as_ref())
+            else {
+                continue;
+            };
+            match held_alone(Path::new(lock))? {
+                Err(why) => return Ok(Some(why)),
+                Ok(file) => hold = Some(file),
+            }
+            // What the test saw can have changed ahead of the lock.
             if let Err(why) = ask_with(test, dir, to, diff, most, &more)? {
                 return Ok(Some(why));
             }

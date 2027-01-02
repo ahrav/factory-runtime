@@ -3354,6 +3354,81 @@ fn a_release_waits_for_its_own_test_of_the_moment_in_every_join() {
     assert_eq!(whole.read("LEAD.md"), "read two\n");
 }
 
+/// What a release needs can go again between its test and the lay. Rejects a lay beside another holder of the lock that the test names, one by an
+/// answer from ahead of the lock, and one that lets the lock go before the campaign's own test behind it.
+#[test]
+fn a_release_is_laid_under_the_lock_that_its_own_test_names() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    let lock = whole.host.dir.join("lock");
+    let free = format!("flock -n {} true", lock.display());
+    whole.test(
+        "after",
+        &format!("! {free} || {{ echo the lock is free; exit 1; }}"),
+    );
+    fs::write(&lock, "").unwrap();
+    let held = fs::File::open(&lock).unwrap();
+    held.lock().unwrap();
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    let needs = |body: &str, text: &str| {
+        let tree = whole.made(&[("LEAD.md", text), tick]);
+        script(&tree.join(".kit/ready"), body);
+        whole.ship_tree(&tree, &[]);
+    };
+    // The first release names no lock, and the campaign's test behind it finds this one held.
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    let hold = format!("echo hold: {}", lock.display());
+    needs(&hold, "read two\n");
+    let said = whole.host.pass();
+    let why = format!("another program holds {}", lock.display());
+    assert!(said.contains(&why) && !said.contains("fault"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    drop(held);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    assert!(fs::File::open(&lock).unwrap().try_lock().is_ok());
+    // Under its lock the test is asked once more, and that answer counts.
+    let asks = format!("{free} || {{ echo it went again; exit 1; }}; {hold}");
+    needs(&asks, "read three\n");
+    let said = whole.host.pass();
+    assert!(said.contains("it went again"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    // A lock that is not there holds nothing, so nothing is laid.
+    needs("echo hold: gone/lock", "read four\n");
+    let said = whole.host.pass();
+    assert!(said.contains("gone/lock"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+}
+
+/// Rejects a kit that names its oldest plugins and brings no test that asks for them.
+#[test]
+fn a_kit_that_names_its_oldest_plugins_ships_with_the_test_that_asks_for_them() {
+    let whole = Whole::new();
+    let tree = whole.made(&[
+        ("LEAD.md", "read this\n"),
+        ("oldest-plugins.tsv", "a\t1.0.0\n"),
+    ]);
+    let channel = whole.host.path("channel.json");
+    let key = whole.host.path("key");
+    let words = ["ship", &channel, &key, "camp", "v1"];
+    let words = [&words[..], &[tree.to_str().unwrap(), "reads", "made"]].concat();
+    let refused = |words: &[&str]| {
+        let out = whole.host.command().args(words).output().unwrap();
+        let said = text(&out.stderr);
+        let why = "no program .kit/ready asks for them";
+        assert!(!out.status.success() && said.contains(why), "{said}");
+    };
+    refused(&words);
+    let ready = tree.join(".kit/ready");
+    fs::write(&ready, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&ready, Permissions::from_mode(0o644)).unwrap();
+    refused(&words);
+    script(&ready, "");
+    whole.host.ok(&words);
+}
+
 /// The lay has waited for two days. Rejects a fault for a wait that the driver chose, and silence on every other one.
 #[test]
 fn ready_says_in_its_last_line_how_long_a_wait_is_no_fault() {
