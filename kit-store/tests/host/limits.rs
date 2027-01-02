@@ -276,10 +276,8 @@ fn a_channel_without_a_head_has_no_room_in_the_list() {
     let words = ["fleet", &host.path("channel.json"), "--json"];
     let out = host.command().args(words).output().unwrap();
     let said = text(&out.stdout);
-    assert!(
-        said.contains("\"fault\"") && !said.contains("\"room\""),
-        "{said}"
-    );
+    let gives = |part: &str| said.contains(&format!("\"{part}\""));
+    assert!(gives("fault") && !gives("head") && !gives("room"), "{said}");
 }
 
 /// Gives each of KITS the release 1 of `tool` in the channel, so that a `stop` can sign it again.
