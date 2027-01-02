@@ -3323,7 +3323,7 @@ fn a_release_waits_for_its_own_test_of_the_moment_in_every_join() {
         whole.ship_tree(&tree, &[]);
     };
     let asks = format!(
-        "[ -e {} ] && exit; echo keeps $CAMPAIGN $(cat LEAD.md) by $(cat $TREE/LEAD.md); exit 1",
+        "[ -e {} ] && exit; echo keeps $CAMPAIGN/$KIT_STORE_KIT $(cat LEAD.md) by $(cat $TREE/LEAD.md); exit 1",
         has.display()
     );
     needs(&asks, "read two\n");
@@ -3334,7 +3334,7 @@ fn a_release_waits_for_its_own_test_of_the_moment_in_every_join() {
     });
     let said = whole.host.pass();
     assert!(
-        said.contains("keeps whole read this by read two") && !said.contains("fault"),
+        said.contains("keeps whole/camp read this by read two") && !said.contains("fault"),
         "{said}"
     );
     assert_eq!(whole.read("LEAD.md"), "read this\n");
@@ -3353,7 +3353,7 @@ fn a_release_waits_for_its_own_test_of_the_moment_in_every_join() {
     fs::remove_file(&has).unwrap();
     let said = whole.host.pass();
     assert!(
-        said.contains("keeps whole read two by read three"),
+        said.contains("keeps whole/camp read two by read three"),
         "{said}"
     );
     assert_eq!(whole.read("LEAD.md"), "read two\n");
