@@ -11,6 +11,7 @@
 //! The campaign's jobs go on during a lay and can put a link in the place of a file or a directory. The lay
 //! and its way back follow none: such a link is an entry of the campaign and stays.
 
+use crate::channel;
 use crate::deployment::{PinnedRelease, Subscription};
 use crate::durable::sha256;
 use crate::earlier::Earlier;
@@ -1626,6 +1627,10 @@ pub fn lay(
         if steps.is_empty() {
             return Ok(None);
         }
+        // An earlier `ship` let such a release through. A way back leads to what stood here, so none is refused for it.
+        if let Some(why) = channel::lacks_its_test(tree).filter(|_| !matches!(own, Own::Back)) {
+            return Ok(Some(why));
+        }
         let brought = tree.join(OWN_READY);
         let brought = files::seen(&brought)?.map(|_| brought);
         let joined = join.ready.as_ref().map(|_| checks.join("ready"));
@@ -1642,6 +1647,7 @@ pub fn lay(
             ("KIT_STORE_TOP", &*own),
             ("CHANGES", &*changed),
             ("CAMPAIGN", Path::new(&join.campaign)),
+            ("KIT_STORE_KIT", Path::new(&join.kit)),
         ];
         more.extend(rest.as_deref().map(|file| ("REST", file)));
         let to = (tree, number, "");
@@ -2977,5 +2983,58 @@ mod tests {
         assert_eq!(bounded(bare + list - 1), ([0, 0], true));
         assert_eq!(bounded(bare), ([100, 100], false));
         assert_eq!(bounded(bare - 1), ([0, 0], false));
+    }
+
+    /// A `ship` from before the rule let such a release through, and the store of today ships none that a case could lay.
+    #[test]
+    fn a_kit_that_names_its_oldest_plugins_is_laid_by_its_test_alone() {
+        let base =
+            crate::durable::staging(&std::env::temp_dir().canonicalize().unwrap().join("lay-by"))
+                .unwrap();
+        let top = Top::new(&base.join("store")).unwrap();
+        for place in [top.scratch(), top.at("joins")] {
+            fs::create_dir_all(place).unwrap();
+        }
+        let (dir, tree) = (base.join("kit"), base.join("tree"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(tree.join(".kit")).unwrap();
+        fs::write(tree.join("LEAD.md"), "read this\n").unwrap();
+        fs::write(tree.join("oldest-plugins.tsv"), "a\t1.0.0\n").unwrap();
+        let join = serde_json::json!({"campaign": "whole", "kit": "camp", "contract": "v1", "checks": {}, "tree": dir});
+        let join: Join = serde_json::from_value(join).unwrap();
+        let channel = serde_json::json!({"key": "0".repeat(64), "source": base.join("channel")});
+        fs::write(base.join("channel.json"), channel.to_string()).unwrap();
+        let channel = channel::Channel::given(&base.join("channel.json")).unwrap();
+        let laid = |own: Own| {
+            let mut earlier = Earlier::of(&channel, &top, &join, 1);
+            lay(
+                &top,
+                &join,
+                (STEP, "d", &tree),
+                own,
+                None,
+                &mut earlier,
+                None,
+            )
+            .unwrap()
+        };
+        let waits = |lay: Lay| matches!(lay, Lay::Waits(why) if why.contains("no program .kit/ready asks for them"));
+        let ready = tree.join(".kit/ready");
+        assert!(waits(laid(Own::No)) && !dir.join("LEAD.md").exists());
+        fs::write(&ready, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&ready, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(waits(laid(Own::No)) && !dir.join("LEAD.md").exists());
+        fs::set_permissions(&ready, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(laid(Own::No), Lay::Done) && dir.join("LEAD.md").exists());
+        // A way back leads to what stood here.
+        fs::remove_file(&ready).unwrap();
+        fs::write(tree.join("LEAD.md"), "read that\n").unwrap();
+        let back = (2 * STEP, "e", &*tree);
+        let mut earlier = Earlier::of(&channel, &top, &join, 2);
+        assert!(matches!(
+            lay(&top, &join, back, Own::Back, None, &mut earlier, None).unwrap(),
+            Lay::Done
+        ));
+        fs::remove_dir_all(base).unwrap();
     }
 }

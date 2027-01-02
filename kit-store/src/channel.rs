@@ -2031,6 +2031,14 @@ fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()
 /// What a kit's own list of the oldest plugins is called. The test `.kit/ready` of its tree reads it, and the store does not.
 const OLDEST: &str = "oldest-plugins.tsv";
 
+/// Why no host may lay TREE beside the plugins that it has: TREE names the oldest ones that it works with, and no program of it asks for them.
+pub fn lacks_its_test(tree: &Path) -> Option<String> {
+    let asks = tree.join(OWN_READY).metadata();
+    let is_program = asks.is_ok_and(|test| test.is_file() && test.mode() & 0o111 != 0);
+    (files::stands(&tree.join(OLDEST)) && !is_program)
+        .then(|| format!("{OLDEST} names the plugins that the kit needs, and no program {OWN_READY} asks for them"))
+}
+
 /// The digest of TREE, a path without a link, where it holds neither the key nor, unless OPEN says so, an entry that is closed to other logins. A tree
 /// with a list of the oldest plugins and no test that asks for them would go in at each host, so it does not ship.
 pub fn may_ship(tree: &Path, key: &Path, open: bool) -> Res<String> {
@@ -2046,12 +2054,9 @@ pub fn may_ship(tree: &Path, key: &Path, open: bool) -> Res<String> {
             tree.display()
         ));
     }
-    let stands = |name| files::stands(&tree.join(name));
-    let asks = tree.join(OWN_READY).metadata();
-    if stands(OLDEST) && !asks.is_ok_and(|test| test.is_file() && test.mode() & 0o111 != 0) {
+    if let Some(why) = lacks_its_test(tree) {
         return Err(format!(
-            "{}: {OLDEST} names the plugins that the kit needs, and no program {OWN_READY} asks for them, so a host would lay it beside older ones. \
-             Put the test that the kit's source has for it there",
+            "{}: {why}, so no host lays it. Put the test that the kit's source has for it there",
             tree.display()
         ));
     }
