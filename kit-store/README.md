@@ -29,10 +29,14 @@ campaign: the files that `tree` laid, with their release, and the go files that 
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
 `remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
 file that a release changed, under `former`, and a program of its own that somebody changed by hand, under `programs`. `remove`
-names each such place that has the mark of this store, and nobody reads it from then on. A `leave` that was cut off can leave a copy without that
-mark, which stays and is not named. **A job that still runs from a release keeps the store's directory,** since
+names each such place that has the mark of this store, and nobody reads it from then on. Under an earlier build, a `leave` that was cut off could
+leave a copy without that mark, which stays and is not named. **A `leave` or a `remove` that cannot read a place of a campaign ends with 1 and names
+it.** It looks at each launcher, link and unit file of that campaign ahead of its first change there, and tries a failed look once more. If one of
+these looks fails twice, the campaign stays as it is. If a later one does, the changes so far stay, and so does the join. The same call does the rest
+once the place reads. If only the cleanup of its releases fails, the join has ended, and the next pass does the rest. **A job that still runs from a
+release keeps the store's directory,** since
 it reads its programs from there until it ends, and `remove` ends no job. The first call then gives the campaigns their programs back, stops
-the timer and says which job it is. The same call behind that job's end takes the rest. The host's report in
+the timer and names the release that stays and why. The same call behind that job's end takes the rest. The host's report in
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
 
@@ -98,7 +102,8 @@ store and set the host up anew. The new store knows nothing of the former one:
 | `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
 | `check_seconds` | How much work all checks of one release may take together, 1 to 600 seconds. 45 where the join says nothing. See "Checks that run out of time". |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
-| the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. `never REASON`: the campaign refuses this release for good. That is no fault either, and a later release takes the place of a way back that is refused so. Behind an output of 1,900 characters or more, `never` can count as any other last line. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
+| `.kit/ready` of a release | The release's own test of the moment, for what it needs of its host, such as another kit at some version. Every join with `tree` asks it ahead of its own `ready`, also one that was made before the release and one without `ready`. It starts as `ready` does, with `CAMPAIGN` beside the other words, its last line reads the same way, and a release without the file is asked for nothing. A build from before this field passes over the file, so a host needs this build first. |
+| the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. `never REASON`: the campaign refuses this release for good. That is no fault either, and a later release takes the place of a way back that is refused so. A wait of each of these lapses three days on ("A release that nobody answers lapses"). Behind an output of 1,900 characters or more, `never` can count as any other last line. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
 | `go_minutes` | How old a go file may be. No limit by default. |
 | `offer` | Two fields for the list of offers: `minutes`, the time that a lay takes the campaign, and `then`, what its driver does behind it. |
@@ -243,7 +248,7 @@ stands or is stopped by what its hosts say of it alone:
 
 - **A host of both** takes the later one. While that one waits there for the campaign, the earlier one is what the campaign
   runs, and its trial goes on. Once the later one is in use, the word of the earlier one at that host stays as it was: one
-  that had passed there has passed, and one that had not waits until the later one ends.
+  that had passed there has passed, and one that had not waits until the later one ends, or until it is overtaken at each host (below).
 - **The later one fails.** A host that ran the earlier one ahead of it goes back to that one, or stays with it, with no new
   go. The trial of the earlier one goes on there. `status` and `fleet` name the fault, and with it that the failed release
   "was not tried without release N, which was on trial too and can be the cause". The hosts have found no fault in release N
@@ -252,6 +257,37 @@ stands or is stopped by what its hosts say of it alone:
   one gets the ones ahead of it back, also while the later one waits for its go.
 - **The later one stands first.** It takes the place of the earlier one everywhere. The same tree shipped again takes the
   place of its own trial at once.
+
+**A trial ends by itself once a later release has overtaken it at each host of its stage.** None of these hosts gives a word on it then, and it takes room
+in the head. The next `advance` takes it out and names the later one. It writes that one into the signed record of the release first, behind the words on
+where its tree is from. So a call that is cut off in between is made good by the next one. Where the channel does not take the note, the trial stays, and
+`advance` names it with the reason. Nothing changes at a host, and it is no `stop`: a candidate that waits at the gate goes on.
+
+A `stop` of the later release leads each host past the ended one, as a rule to the release that stands. It says that the later one was not tried without the
+ended one, where at most seven numbers that the head does not name lie between the two. Once the later one has stood, it was in use without the earlier one, and
+a `stop` says nothing of it. Ship the tree again to try it once more.
+
+The trial stays while one of these holds, and a `stop` with its number ends it by hand then:
+
+- A host of its stage has no later release in use that is for each of these hosts, has no report of the last 20 minutes, or its report or the record of a
+  join does not read. At `*` that is each host with the kit. A host that was removed or forgotten does not count.
+- At `*`, a host with the kit whose report the channel has no more. The publisher knows it by its copy in `CHANNEL.json.reports/`. Where these copies are
+  absent or younger than that stage, as at a new machine of the publisher, nothing tells which hosts there were, and the trial stays too.
+- A host of its stage has a store ahead of 0.3.301, or its report names no version. Such a store can lose what the campaign changed while it ran this release.
+- A host says that this release or a later one on trial failed, or that its checks ran out of time. Or the later one waits there for a hand, for the host or
+  for the channel, which can be the first word of a fault.
+- A campaign there has a change of its own, had one of its own revisions in use just ahead of the later release, or a later release holds one. Where this
+  release had another text of that file than the one that stands, a `stop` of the later release would leave the campaign on it until a hand joins the two.
+  The way back to this release takes the change along. A report does not say which of the two it is.
+- The kit is frozen, or the release that stands does harm.
+- No release of the kit stands, the channel has the tree of that one no more, or that one has another contract. A `stop` of the later release leads to
+  this one alone then.
+- It came by `--urgent`, so it cures what stands.
+- Another channel of the call has a release of the kit on trial, or does not read. So a kit in two channels keeps each of its trials.
+
+**A change can lie two releases back.** A report names the last release alone that the campaign ran ahead of the present one. So it does not show a revision
+that the next release took in and named none of, once one more release is in use, and the trial ends. The host keeps the trees of the ended trial all the
+same, and a `stop` of the later release [takes the change along or names the file](#stop-a-release-that-stands), as behind a `stop` of both.
 
 `stop` needs the number of the release where more than one was shipped since the last one stood. A host with a build ahead of 0.3.8 reads
 the newest release on trial alone, and a stop leads it back to the release that stands.
@@ -289,8 +325,26 @@ A fault can show at real work alone, once the release has passed its last stage.
 stood ahead of it is in force again in the same head, and each host goes back at its next pass, with what its campaign changed since. A new
 host gets the earlier one. `freeze` alone ends no such harm, since each host goes on with what it has.
 
-**A second `stop` behind the first can lose a campaign's repair of the earlier release,** if the host no longer has that revision as its rollback
-target. A host that still has it as its target restores the repaired tree.
+**A way back takes along what the campaign changed on each trial that it passes over,** also where a later release had taken that change in. So a
+`stop` of release 2 and one of release 3 leave the campaign on release 1 with its change, in either order and also where its host was away in
+between. A change that it took out again stays out. Where release 1 has another text of the file than the release that the campaign changed it in,
+the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file. The last change counts for this. So a campaign that changed
+the file again, in a release that had the text of release 1, goes back with that last change.
+
+**A file that the campaign set by hand to the text of release 1 holds no way back,** also without a `revise`. A program has to stay one: whether the
+file can be started counts, and its other rights do not.
+
+The host learns these changes from the trees that it keeps of each trial with a change of the campaign. Where one of them does not read, the way back
+waits, `status` names its path, and the next pass tries again. Where no copy of it is as it was, the way back goes on without it, and `status` names the
+release of that trial: look at the campaign's files then. The channel keeps each revision. Remove a tree that never reads again, and the way back goes
+on in the same way. A trial without a change holds no way back by its tree.
+
+**A host remembers a refused way back for ten minutes at most,** and then judges it anew by the files and the trees that are there. So the wait can
+outlast its cause by ten minutes, whatever that was. A `revise` of the campaign ends it at once.
+
+**A second `stop` can still lose a repair of an earlier release.** A campaign repairs release 1. Release 2 includes the repair and comes to stand, and
+release 3 takes its place later. A `stop` of 3 and a `stop` of 2 then lead to release 1 as it was shipped, since the host has the tree of release 2
+alone. `stop` and `status` say nothing of the loss. The channel keeps the revision, so look there ahead of the second `stop`.
 
 Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
 changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
@@ -332,7 +386,9 @@ host of its stage, `advance` frees the kit too, since the next host could not ta
 yet, and the line of `advance` says so.
 A trial with the very tree that does harm is no cure: `stop` ends it with the harm and names it, and `ship` and `gate` refuse that tree
 while release N stands.
-**Whoever called the `stop` finishes it within the day,** by one of these.
+**Whoever called the `stop` ends the harm within the day,** by a cure, by `go-back` at each campaign that it hits, or by `lift` with `--right WHY` where
+the release was right. The store's own release has no `go-back`. No hour ends the freeze. Where the harm stands behind that day, [the
+keepers](#the-two-keepers-of-a-channel) do the same.
 
 That freeze marks the release beside its kit, as `KIT N` in `kits` of the head, and as `KIT N +` where a hand has frozen the kit as well. A freeze by a
 hand holds each later release until its own end. A `lift` without a kit leaves such a kit frozen as
@@ -403,7 +459,7 @@ goes on to one more host, and where the head has no room for that name, it waits
 
 **`advance` says it ahead of that,** once three quarters of the room are taken, with that freeze in it. The line is for the keeper of the
 channel. It has the hosts that most of the trials wait for, each with their number, since one silent host can hold up many. `forget` takes such a host
-out of the count, and `stop` ends a trial.
+out of the count, and `stop` ends a trial. One that is [overtaken at each host](#several-releases-on-trial) ends by itself.
 
 **`fleet CHANNEL.json --json` has the same as `room`, beside `head`,** for a program that ships by itself and waits until there is room. A channel without a head
 has `null` there.
@@ -422,6 +478,9 @@ kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anyth
 kit-store lift CHANNEL.json KEY [KIT ...]                 # and the end of it, or of the part of these kits
 kit-store lift CHANNEL.json KEY KIT --right WHY           # takes back a `stop` that found no way back: that release was right
 ```
+
+**A freeze is a safety stop, and no hour ends it.** `advance` and `fleet` name [the keepers](#the-two-keepers-of-a-channel) and
+what ends it. A harm that a `lift` leaves behind has such a line too, until its cure stands.
 
 Under a freeze a host takes no release, tries none again, lays none that waits and changes no program of the store.
 `ship` refuses the kit, and `advance` moves nothing on. A campaign's own revisions go on, and so does the way back to
@@ -499,7 +558,8 @@ is about twice the size of a tree that does not compress. Each pass removes `.pa
 start.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
-last release, so [the first tree of a kit](#the-first-release-of-a-kit) is a `hand-in` of its helper. It goes to the first host in
+last release, so [the first tree of a kit](#the-first-release-of-a-kit) is a `hand-in` of its helper, the agent that made the tree. An owed
+tree goes to the first host in
 `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
 no path, the gate names the kit and hands none in. Where a line has both, the gate reads the path as it hands the tree in. If another
 tree stands there, or the path does not read, it tries the other paths that the file has for this digest. If none has the tree, it
@@ -508,8 +568,15 @@ that was refused is tried again behind an hour, and each pass fails until it shi
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
 
-An approved tree with a closed entry stays out of the inbox, and each pass fails and names the entry. The agent that made the tree opens it
-with `chmod`, or approves a tree without that entry. Behind the `chmod` the next pass hands the tree in. The approval holds, since the digest is the same.
+**An approved tree with a closed entry is refused, and it fails the passes for a day at most.** The inbox gets a candidate with the refusal and without
+the tree, and each pass names the entry and tries again. The agent that made the tree opens the entry with `chmod` within that day, or approves a tree
+without it. Behind the `chmod` the next pass hands the tree in, also when the day is over. The approval holds, since the digest is the same. Behind the
+day a pass names the entry and does not fail for it. The [keeper of the channel](#the-two-keepers-of-a-channel) then hands that line to the agent that
+holds the campaign, or starts one, and that agent decides. Where the keeper is absent, the second keeper does so. No program opens the entry. A look at the
+modes that ends for another reason, such as a file that goes away meanwhile, is no refusal and fails the pass. The refusal
+goes behind 30 days as each finished candidate does, and where the entry is still closed a new day begins. Where a second path of the same digest is gone
+or has another tree, the pass fails for that one as before. A line with the path alone does not read where the gate's login may not read the tree, and
+each pass fails for that line.
 
 A publisher can have rules of his own, such as names of files that may never ship. With `--check PROGRAM` the gate asks the program
 at that path about each candidate that would ship, an owed one too. PROGRAM gets one word, a directory with `candidate.json` and
@@ -564,7 +631,8 @@ is on trial goes on through its stages by `advance`, so take it back with `stop`
 
 ### The first release of a kit
 
-It needs no key and no call by the publisher. A helper does this:
+It needs no key and no call by the publisher. The helper that made the tree does this within a day of its approval. Behind that day the
+[keeper of the channel](#the-two-keepers-of-a-channel) starts an agent that does it, or the second keeper where that one is absent:
 
 1. Write the join and enroll it with `kit-store join JOIN.json` on the campaign's host. The host reports it in the same call, and the
    campaign's own programs go on until a release has passed.
@@ -598,7 +666,7 @@ it was in use, the host keeps it until the next release or a `leave`. So hand th
 
 **An approval in `EXPECTED` does not ship a kit that no channel has.** The file has no contract and no checks, and the hosts report none.
 A guess would bind each later release. The row of `owed` asks for the `hand-in`, and each pass of the gate fails with the same words until
-a candidate with this tree is in the inbox.
+a candidate with this tree is in the inbox. The words have the two roles and the day.
 
 ## An urgent fix
 
@@ -775,12 +843,15 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
   names it. At least one host has to have it. The host gets the release at a later pass, once nothing keeps it.
 - **A campaign that holds and has a release keeps that.** The call names it with its reason and does not wait for it. One that has no release starts
   nothing from its next pass on, held or not, and the text says so ahead of the call.
-- **Look at `fleet` in 15 minutes, in one hour and in 24 hours.** It says at which hosts the next start gets the release, where a live process runs
-  it, and where work has ended on it. "No host" there means that no report says so. Behind that it has the lines that `activate` would refuse on, each
-  with a time and a role, for as long as they stand, also behind a `stop`. `advance` has the same ones, also for a party of another channel and of
-  another component that this one meets. A job of a unit that ended with a fault is no work that ended, and
+- **`advance` looks behind an activation, in each of its runs,** so nobody has to come back at a set hour. For the first 24 hours it says at which hosts
+  the next start gets the release, where a live process runs it, and where work has ended on it. "No host" there means that no report says so. Behind
+  that it has the lines that `activate` would refuse on, each with a time and a role, for as long as they stand, also behind a `stop`, and also for a
+  party of another channel and of another component that this one meets. `fleet` says the same at any time. The author reads these lines for the first 24
+  hours, or the [keeper of the channel](#the-two-keepers-of-a-channel) where the author is absent. Behind that the two keepers take turns.
+  A job of a unit that ended with a fault is no work that ended, and
   `advance`, `status` and `effective` name it until one ends well. A start by a launcher leaves no word on how it ended, so `fleet` says that a start has
-  ended there and nobody knows how. Where hosts have work and none has ended an hour later, its author looks at once.
+  ended there and nobody knows how. No line has an hour for work that does not end. Where a process runs the release and the line still says an hour behind
+  the `activate` that work has ended at no host, its author looks at once, and the keeper of the channel where the author is absent.
 - **`stop CHANNEL.json KEY guard 7 WHY` leads each host back** to the release that the manifest names as its way back. It waits for no check. Where an
   earlier `stop` left state or messages that this one does not understand, the call freezes the kit, says so and ends with status 1. So it does where
   nothing says what was left, since a manifest did not read.
@@ -800,7 +871,8 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
 - **From then on a launcher of the kit starts a release of the store or nothing,** at each campaign with the kit, also at one that joins later or gets
   no release. What a campaign had ahead of the store speaks other messages than its peers. So a new campaign joins without a program of its own. A
   start that gets no release ends with status 127 and says why, and `status` has it. `effective` and `advance` name a launcher that somebody changed
-  by hand. A `leave` gives no program back then, and says where the former one lies. `enroll` ends with status 1 while no head reads, since nothing
+  by hand. A `leave` gives no program back then, and says where the former one lies. A link that the campaign put in the launcher's place stays, and so
+  does the program beside it. `leave` says what that link starts. `enroll` ends with status 1 while no head reads, since nothing
   says then whether the kit is a component. Where the directory of a store was lost, `setup` and `enroll` take over the launchers that it left.
 - **The publisher keeps each manifest beside its copy of the head,** in `KEY.manifests.SUM/`. `advance` lays one again that the channel lost.
 
@@ -867,17 +939,20 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
 
 **One key signs a channel.** Each signed object names the key that signed it. Where another key signed the channel's head, `advance`, `sign`,
-`ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys, and the
-session at that machine does one of these:
+`ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys. The [keeper of the
+channel](#the-two-keepers-of-a-channel) does one of these within a day, or the second keeper where that one is absent. No release goes out meanwhile, and
+the hosts run on with what they have:
 
 - Where `rotate` put the channel under the other key, this machine is no longer the publisher. Stop its timers and work with that key.
-- Where such a `rotate` was cut off, run it again first.
+- Where such a `rotate` was cut off, [finish it](#a-rotate-that-was-cut-off) first.
 - Where nobody changed the key, someone wrote that head into the channel. `sign CHANNEL.json KEY --over-head-of OTHER-KEY --why "WHY"` lays
   the head of this publisher again from the copy beside the key, behind [the check by two roles](#the-check-by-two-roles). Then run the
   call again.
 - **Where a release has to stop now,** repeat the `stop` or the `freeze` with `--over-head-of OTHER-KEY`, as the fault says it. The call then
   goes over the head by that key and by no other, and it waits for no check. Each kit of the channel is frozen from then on, also behind a
-  `stop`, and the `lift` takes the check. `advance`, `gate` and the rest do not take the word. On a machine that was replaced it
+  `stop`, and the `lift` takes the check. [The two keepers](#the-two-keepers-of-a-channel) look at that freeze each day: the keeper of the
+  channel, or the second keeper where that one is absent, finds who wrote the head by the other key, ends that access to the channel, and calls the `lift`. `advance`, `gate` and the rest do not take the
+  word. On a machine that was replaced it
   is a mistake: the next `advance` of the present publisher lays his head again. Behind a `rotate` that was cut off, run `rotate` to its
   end and repeat the `stop` or the `freeze` then, since `rotate` can go on from the head ahead of it.
 
@@ -890,13 +965,30 @@ A head by a key that `rotate` replaced gives way to the present publisher's next
 3. Stop the timers of `advance` and `gate`, and wait until no pass of theirs is at work.
 4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
    both sign. The call signs the head and each release that a host takes now with the new key. Behind that it signs the earlier releases
-   of each kit, with which a host that joins late compares its files, and writes the new public key into `CHANNEL.json` last. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
+   of each kit, with which a host that joins late compares its files, and writes the new public key into `CHANNEL.json` last. It lists the kits of the channel,
+   so the publisher has to have that right. Where it was killed, or a channel did not answer, [the same call finishes it](#a-rotate-that-was-cut-off).
 5. Start the timers again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
 6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
    host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
 
 Each host looks for a change at each pass. It saves the new key and refuses all that the old one signs from then on. A
 host that was away through two changes follows both. A freeze stays, and a release on trial stays on trial.
+
+#### A `rotate` that was cut off
+
+Once the channel leads to the new key, no call with the old key signs there until the `rotate` has ended, a `stop` and a `freeze` neither. The hosts follow
+the new key. They take nothing until the head is signed with it, and run on with what they have. Each step finds what an earlier call did, so the same
+call goes on from there.
+
+- **`advance` names the exact call,** with the files of the channel and of both keys and the time when its last try began, and so does each other call
+  with the old key. It finds the new key's file beside the old one, and says `NEW-KEY` where that lies elsewhere. `fleet` has the line without the files
+  of the keys and without that time, since the timers rest then. Both say since when the channel leads to the new key, by the time of the object in
+  `keys/`. A bucket whose `aws` gives its times in another form than `2026-12-26T20:45:00+00:00` leaves that time out.
+- **The session that began the `rotate` runs it again at once.** Behind an hour the [keeper of the channel](#the-two-keepers-of-a-channel) does, or the second
+  keeper where that one is absent, and goes on with step 5. Whoever has to `stop` a release before that makes this call first.
+- **A call with `--gone` takes the same `--gone` and `--why` again,** and its two results. Without them it changes nothing and names the hosts. So it does
+  where a host has stopped reporting since the first call, and `--gone` with that host goes on behind [the check by two roles](#the-check-by-two-roles).
+- **No program goes on by itself.** The timers have the old key until step 5, so an `advance` that finished the change could sign nothing behind it.
 
 `rotate` changes nothing while a report shows an earlier build, a host that cannot read `keys/`, or no word for 20 minutes.
 It names those hosts. `--gone "HOST HOST" --why "WHY"` goes on without them, behind [the check by two roles](#the-check-by-two-roles). A host that `forget` took
@@ -931,6 +1023,11 @@ release whose number is above yours. `remove` the store there, clean the host, a
 
 The key, the publisher's own copy of the head and `channel.json` are gone, and nobody else is known to have them. The channel
 still shows the last head that the key signed. It names each release that stands or is on trial, each stop and the freeze.
+
+**The [keeper of the channel](#the-two-keepers-of-a-channel) does this, and the second keeper where the first one was at that machine or is absent.**
+Where both are gone, the session that takes over the second keeper's role in the work's record does it. `fleet` says LATE three hours behind the last
+`advance`. Begin within a day of that head: it ends 72 hours behind its signature, and from then on no host takes a release. Each host runs on with what
+it has meanwhile, and a freeze and each stop hold. No hour lifts one, and no program makes a new key by itself.
 
 1. Go to another machine with the right to write in the channel and to log in to each host. Take a checkout of this repository
    there. On one host of each processor run `kit-store/build.sh DIR/kit-store-$(uname -m) COMMIT`, where COMMIT is the newest
@@ -983,7 +1080,8 @@ new build is tried within a day. `setup PROGRAM` names another build. `setup` co
 
 **What a reader checks** is one date in one file: `good_until` in `~/.local/share/kit-drill/outcome.json` lies ahead. A drill that
 passed sets it two weeks ahead, and one that failed sets it to its own end. So a failed drill, two weeks without one that passed, a
-missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 is for the keeper of the channel:
+missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 is for the [keeper of the
+channel](#the-two-keepers-of-a-channel):
 
 ```sh
 ssh HOST cat .local/share/kit-drill/outcome.json | jq -es '.[0].good_until > (now | todate)'
@@ -1281,10 +1379,32 @@ fault since TIME in channel: editor: aws ended with exit status: 254: ...
 
 A release can wait for one line of the campaign alone: its go, or a line `rest: KIT N` for a file of `pins` or one whose old sum a program of
 the campaign holds. **Such a wait lapses three days after the first pass in which nothing else was lacking.** A pass that finds another
-reason, such as a hold of the campaign, ends the count, and a later one begins it anew. Behind the lapse:
+reason, such as a hold of the campaign, ends the count, and a later one begins it anew.
+
+**A wait that somebody has to end at the campaign lapses the same way,** where nothing of the release is laid there:
+
+| The lay waits for | The three days begin with |
+|---|---|
+| the two texts of a file that the campaign and the release both changed | the first pass that finds it |
+| a `ready` that ends with `keeps REASON` or `never REASON` | the same |
+| a `ready` that was killed, ran out of its time, or gave an output too long to read its last line | the same |
+| a `ready` that fails with any other last line, which is the campaign's present work | the first pass behind a day of that work, or behind a day from its `later DATE` |
+
+They are one count: one of these reasons that gives way to another one does not begin it anew. **A job that begins behind another reason has its own day
+and the three behind it,** counted from the first pass that finds the job. Nothing lapses in that day. The count of the other reason goes on meanwhile, so
+where that reason comes back behind its three days, the wait lapses with that pass. A `ready` that changes between the two has its end so. A line of the
+campaign and one of these reasons are two counts, so a campaign that gives its go has three new days for its `ready`. **Such a wait lapses with the first pass
+behind its hour that still finds it.** So a freeze, or a host that is down, lets none lapse meanwhile, and that time counts where the wait stands
+behind it.
+
+**These never lapse:** a hold and a harm of the campaign, which have [ends of their own](#the-campaigns-own-word); a word, a go file or a `ready` that speaks of a file that nobody can
+read, since it can be a no; the way back of a stop; the campaign's own revision of the release that it has; and each fault of a program or of a release.
+
+Behind the lapse:
 
 - **The campaign stays on what it has.** Nothing is laid, so a file whose sum one of its programs holds stays as it is.
-- **The same line still opens the release,** and `offers` goes on showing it. The next release of the kit asks for its own three days.
+- **The same line still opens the release,** and `offers` goes on showing it. So does the end of each other wait. The next release of the kit has its
+  own three days.
 - **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
   none has, `advance` sends it to one more host alone, of those that the next stage names. Where two channels have the same shipment on
   trial, that is one host for both of them: `advance` names the host of the other channel that it waits for, and waits until that one has said
@@ -1296,11 +1416,36 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
   for good, `advance` with the file of this channel alone ends the wait: it goes by the hosts of this channel, so read the word of the other
   channel's hosts first. Where no other host is left, the trial stays open and is nobody's fault.
 
-`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
-it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It
-is no `FAULT of ours`, since the campaign owes the line. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:
+`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. In the day of a job it has no `lapses`, and
+`refusal.busy` is the beginning of the job. The fault in `status` counts its day from the start of the whole wait. A release that came by `--urgent` lapses
+like each other one. The store at the host writes both, and the publisher reads them and counts nothing by itself. From its second day until it lapses,
+`fleet` has a line `WAITS for the campaign's word` for a wait for a line. It is no `FAULT of ours`, since the campaign owes the line. Each other wait has
+its line `FAULT of ours` until it lapses, with `until TIME at the latest`, and `until` in the list `late`. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:
 the campaign can have written its word there. A directory of the go that is absent holds no word, so the wait lapses. A wait that stood
-before the host had build 0.3.34 gets its three days from the first pass of that build.
+before the host had build 0.3.34 gets its three days from the first pass of that build. So does each wait that a store up to 0.3.49 gave no
+end: that of an urgent release, and each one of the table.
+
+### The two keepers of a channel
+
+**Two agents keep a channel, and no step of either waits for a person.** The session that runs the publisher is **the keeper of the channel**, or it
+names another one. That one names **the second keeper**, a session of its own. The names stand in the work's record, and a session that ends
+hands its role on there.
+
+- **Each day both read the lines of `advance`, `gate` and `fleet`.** The keeper of the channel does what a line with its role says, and the second keeper does it
+  where the keeper of the channel is absent.
+- **A line of a direct release past its 24 hours has the hour of the next check,** and there they take turns: the first day behind that hour is the
+  keeper's, the next one the second keeper's, and so on. So a check that one of them missed is made a day later by the other one.
+- **A line on a freeze and one on a wait of the kind `unknown` have a role and an act and no hour.** One freeze can hold several kits for reasons of
+  different age, and the head has one time for all of them.
+- **A keeper sees to a line itself, or it starts an agent with that line as its task.** What the agent whom a line names first has not done by its hour is
+  the keeper's from then on.
+- **A line that names a host or the channel and no hour is the keeper's within a day,** such as one of the kind `channel` or `host`. So is a fault of
+  `gate` that names no other role, such as a candidate that has waited for more than an hour.
+- **A keeper opens no word of a campaign and lays nothing there.** Where a campaign holds a release off, the keeper hands the line to the agent that holds
+  that campaign, or starts one, and that agent decides. The keeper's own acts are the calls of the publisher: `stop`, `forget`, `lift` and a later release.
+  Against a harm it also calls `go-back` at the host of a campaign that the harm hits. That leads this one campaign back to an earlier release and no
+  further, `ready` still names the moment, and the store's own release has none.
+- **A check that nobody makes changes nothing.** It lifts no freeze and lays no release.
 
 ### What a release waits for
 
@@ -1313,9 +1458,9 @@ says who ends the wait:
 | `release` | the end of a later release that is on trial at the same host | no |
 | `campaign` | the campaign's driver, by a word, a pin or a go | the driver |
 | `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release | the publisher |
-| `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
-| `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read, or its disk did not take a copy, a check or a lay | yes, where it lasts |
-| `unknown` | no rule fits the reason, or it has more than one end. Whoever keeps the channel reads the sentence and gives it to the one whom that names | yes, for a look |
+| `channel` | the [keeper of the channel](#the-two-keepers-of-a-channel): a head or an archive does not arrive or does not read | yes, where it lasts |
+| `host` | the agent that keeps the host, and behind a day the keeper of the channel: its report is absent, 20 minutes old, or does not read, or its disk did not take a copy, a check or a lay | yes, where it lasts |
+| `unknown` | no rule fits the reason, or it has more than one end. The keeper of the channel reads the sentence and gives it to the one whom that names, and `fleet` has a line that says so | yes, for a look |
 | `hand` | the agent that holds the campaign: it joins two changes of one file, or repairs a fault. A word of the campaign that nobody can read holds until the campaign opens its own file | yes |
 
 The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
@@ -1401,8 +1546,17 @@ prints the digest of a tree.
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
 | `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |
 
-`owed` waits for the publisher; `failed` and `not enrolled` wait for the agent that holds the campaign.
-For `unknown`, read `why`: a fresh report may settle the question, while a contract refusal may need a changed join or a compatible release. When
+**Who ends each of these, and by when.** The campaign runs on with what it has meanwhile, and no hour lays or stops anything.
+
+- **`owed`: the next pass of `gate --expected`,** which hands the tree in. Where it cannot, each pass fails and says why, and the [keeper of the
+  channel](#the-two-keepers-of-a-channel) sees to that within a day, or the second keeper where that one is absent. A first tree and a tree with a closed entry
+  are first the work of the agent that made the tree, for a day.
+- **`failed` and `not enrolled`: the agent that holds the campaign,** within a day. Behind that the keeper of the channel hands the
+  row to that agent or starts one, and that agent decides. `gate` does nothing for these two.
+- **`on its way` and `waiting`** end as [a release on trial](#what-a-release-waits-for) does.
+- **`unknown`: the keeper of the channel reads `why`** within a day, or the second keeper where that one is absent.
+
+A fresh report may settle an `unknown`, while a contract refusal may need a changed join or a compatible release. When
 `owed` says that the campaign runs a later release than the approved one, it appends the text of the first matching host line if that text is
 nonempty. The state remains `unknown`.
 
@@ -1436,7 +1590,7 @@ one of these as a whole line:
 - **A go file** has at most 64 KiB. The store reads none of a longer one.
 - **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
   who holds his work for a while holds it no longer behind that.
-- **An urgent release** waits for the go too.
+- **An urgent release** waits for the go too, and its offer lapses like each other one.
 - **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file. A
   release that was laid by a go comes back without one where a later one fails.
 - **A build ahead of 0.3.5 knows no go.** The join lays a `ready` of its own around the campaign's, and that one refuses each lay of
@@ -1501,7 +1655,7 @@ forgets which files came in off the list. Behind a return to this build each of 
 list ahead of the next release.
 
 Files below `.kit/` are for the store: no lay takes them. `status` names those of the last release that passed, all but
-`.kit/as-stands`.
+`.kit/as-stands` and `.kit/ready`.
 
 ## Cleanup
 
@@ -1511,7 +1665,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
   campaign's directory holds;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment. A process that does not answer within
-  three seconds keeps each release here until the next pass, since nobody then knows what it reads;
+  three seconds keeps each release here until the next pass, since nobody then knows what it reads. The self-test of a new program of the
+  store passes over what such a process keeps;
 - it ran here on trial, and a stop of a later one can lead back to it;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
@@ -1519,7 +1674,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 
 The last eight bound the disk: each revision of a campaign is a whole tree. They do not count a release that ran here on
 trial, since each stop leads back by one of them, and none of those may be missing. All of these go into the count once the release in use
-stands and no later one waits here. They do not count for a join with
+stands and no later one waits here. Where the campaign changed a file on one of them, they stay until the next release comes, since a `stop` of the
+one in use takes that change along. They do not count for a join with
 `links`, whose trees all stay for the seven days, nor for one that was left with `links` and stands again
 without them, for seven days behind that leave.
 
@@ -1563,7 +1719,7 @@ Hosts run different builds of the store for days, so each build meets files that
 
 - **A field that a build does not know** is no fault in the head, in the signed record of a release or of a change of the
   key, in `config.json`, in a report or in `state.json`. The build passes over it. In `CHANNEL.json` it stays a fault,
-  since a person writes that file.
+  since that file is written by hand, and its writer hears of a slip that way.
 - **A field that an earlier build must not pass over** comes with `needs`, the number of the head's form. A build that
   reads a lower form takes the store's own next release from that head and no other. It lays no release that waits,
   since a stop or a freeze can stand in what it does not read, and it goes on so without the channel. `status` says so.
@@ -1583,7 +1739,9 @@ Hosts run different builds of the store for days, so each build meets files that
 
 `kit-store version` prints the number that orders the builds. `kit-store/build.sh OUT [COMMIT]` makes each program that ships, from a
 commit on the first-parent line of `main`. It sets the version to `0.3.N`, where N counts the commits on that line up to and with that
-commit. Each new merge raises N by one, and nobody edits it. A build with `KIT_STORE_VERSION` unset, as `cargo` alone makes it, says 0.3.100. No release has
+commit. Each new merge raises N by one, and nobody edits it. It takes the toolchain that
+the commit names, and passes none of the caller's settings to it but those of a proxy and of the certificates. Two builds of one commit have one
+SHA-256 where the machines have the same C compiler and linker. A build with `KIT_STORE_VERSION` unset, as `cargo` alone makes it, says 0.3.100. No release has
 that version. The program that `setup` laid stays
 until the channel has a release for this host with the same number or a higher one. Its host holds the stage of an
 earlier build, and `fleet` says why. A `setup` leaves the program of a standing store in place, with one exception: a

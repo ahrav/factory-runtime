@@ -113,7 +113,8 @@ fn an_activation_lets_a_release_stand_at_every_host_and_a_stop_leads_back() {
     passes(&out);
     let said = text(&out.stdout);
     assert!(
-        said.contains("tool release 2 is active. Each host takes it at its next pass"),
+        said.contains("tool release 2 is active. Each host takes it at its next pass")
+            && said.contains("Its author reads these lines for the first 24 hours, or the keeper of the channel does"),
         "{said}"
     );
     assert!(
@@ -779,7 +780,7 @@ fn a_fence_ends_with_the_store_that_reads_no_manifest() {
         .lines()
         .find(|line| line.contains("tool: h5 has release 2 by a store"));
     assert!(
-        line.is_some_and(|line| line.contains("and the keeper of the channel names its hand")),
+        line.is_some_and(|line| line.contains("so the keeper of the channel acts by 20")),
         "{said}"
     );
     change(&fleet.host.dir.join("store-5/state.json"), |state| {
@@ -822,7 +823,8 @@ fn a_fence_has_a_time_and_then_another_role() {
     let said = fleet.advance();
     assert!(
         said.contains("tool goes without h5, whose time ended at ")
-            && said.contains("The keeper of the channel calls `forget`"),
+            && said.contains("Whoever keeps that host repairs it, and it gets the release by itself then. The time for that is over, so the keeper of the channel acts by 20")
+            && said.contains(", or calls `forget` for a host that is gone"),
         "{said}"
     );
     (1..=4).for_each(|n| drop(fleet.pass(n)));

@@ -484,7 +484,8 @@ fn an_approved_tree_without_a_release_is_handed_in_by_its_helper() {
     ]);
     let gate = || by(&fleet, &channel, &["--expected", &expected]);
     let words =
-        "Its helper knows them and hands this first tree in with `hand-in`, which needs no key";
+        "Its helper knows them and hands this first tree in with `hand-in`, which needs no key, within a day of its approval. Behind that day the \
+         keeper of the channel starts an agent that does it, or the second keeper where that one is absent";
     let (good, said) = gate();
     assert!(!good && said.contains(words), "{said}");
     assert!(!fleet.host.dir.join("channel/tool").exists());

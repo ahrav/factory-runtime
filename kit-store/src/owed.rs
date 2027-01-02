@@ -23,7 +23,8 @@ const AHEAD: Duration = Duration::from_secs(300);
 
 /// The contract and the checks of a tree come from the last release. The first tree gets them from its helper.
 pub const FIRST: &str = "no release of this kit was shipped, so nothing here says its contract and its checks. Its helper knows them and \
-                         hands this first tree in with `hand-in`, which needs no key";
+                         hands this first tree in with `hand-in`, which needs no key, within a day of its approval. Behind that day the keeper of the channel \
+                         starts an agent that does it, or the second keeper where that one is absent";
 
 const FIELDS: &str = "HOST, CAMPAIGN, SINCE, KIT, APPROVED, APPROVED_AT and, for a campaign that has ended, WHEN AND WHY";
 
@@ -390,6 +391,12 @@ impl<'a> Join<'a> {
         let number = |row: Option<&Value>, name: &str| row?[name].as_u64();
         let has = number(self.directory, "generation").or(number(self.campaign, "exercised"));
         has.is_some_and(|has| has % STEP != 0)
+    }
+
+    /// Whether it ran a revision of its own ahead of the present release, which can have taken that one in and name none.
+    pub fn had_own(&self) -> bool {
+        let before = self.campaign.and_then(|row| row["previous"].as_u64());
+        before.is_some_and(|before| before % STEP != 0)
     }
 
     fn says(&self, words: &str) -> bool {

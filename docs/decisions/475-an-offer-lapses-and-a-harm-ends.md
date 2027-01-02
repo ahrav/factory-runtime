@@ -11,7 +11,8 @@ pinned file or one whose old sum a program holds. A file `KIT-STORE-HARM` ends a
 - **A host of another channel with the same shipment on trial holds that one host up until it has spoken,** or until three days of silence or of no
   new use. A report or a record that does not read is no silence and has no end by time, since it can stand for a word that the release failed.
   A report that reads ends that wait, and so does `forget` of the host or `stop` of the release.
-- **An urgent release never lapses.** The publisher sent it for a reason that three days of silence do not end.
+- **An urgent release lapses like each other one,** since [the decision of 31 December](579-a-wait-that-somebody-has-to-end-lapses.md). That one also has the
+  other waits that lapse.
 - **`fleet` names what a campaign owes from its second day on, and not as a fault of ours.** Before, a wait for a go was a fault of the
   publisher behind an hour, and a wait for a pin was named nowhere.
 - **The end of a harm rests on the store's record of the way back.** That record keeps the campaign from the harmful release by itself, so

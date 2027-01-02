@@ -368,7 +368,11 @@ impl Look<'_> {
                 });
             }
             if let Some(at) = refusal.lapsed() {
-                let why = format!("its offer lapsed at {at}, since no word of the campaign came");
+                let why = match refusal.asks_for_a_word() {
+                    true => "no word of the campaign came".to_owned(),
+                    false => format!("nobody ended its wait: {}", refusal.why),
+                };
+                let why = format!("its offer lapsed at {at}, since {why}");
                 return Err(Short::of(Verdict::Lapsed, why));
             }
             let kind = match (refusal.asks_for_go(), refusal.both) {
