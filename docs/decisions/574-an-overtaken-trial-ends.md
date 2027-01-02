@@ -8,17 +8,25 @@ words in the records that the head does not name, eight at most, and names the e
 the note and signs the head. The words say that the release was overtaken at each of its hosts, which is true of a trial that goes on too. A trial whose note
 the channel does not take stays.
 
-The trial stays where a host or a way back can still need it. [The README](../../kit-store/README.md#several-releases-on-trial) has the list. Four
+The trial stays where a host or a way back can still need it. [The README](../../kit-store/README.md#several-releases-on-trial) has the list. Six
 points of it are choices:
 
 - **The stage counts, and the hosts of the later stages do not.** None of those has the release, and each takes the later one or what stands.
 - **A campaign with a change of its own keeps the trial.** The host keeps the trees of each trial by its own record, so the end of one takes none of them
   away. Since 0.3.301 a way back takes along what the campaign changed on each trial that it passes over ([#591](591-a-change-outlives-two-stops.md)). That
   fails where the ended release had another text of the file than the one that stands: the campaign then stays on the stopped release until a hand joins the
-  two, and the way back to the earlier trial would have gone through. A store ahead of 0.3.301 loses the change, or stays for a wrong reason. A report tells
-  none of these apart, and an edit from before both trials reads the same.
-- **A change that no report shows ends with the trial.** That is so where the later release took it in and names no revision. Behind the end the host does what
-  it does behind a `stop` of both.
+  two, and the way back to the earlier trial would have gone through. A report does not tell the two apart, and an edit from before both trials reads the
+  same. The report does name the release that the campaign ran ahead of the present one. Where that was a revision of its own, a later release that took the
+  change in and names no revision keeps the trial too.
+- **A change that no report shows does not hold the trial.** That is so for a revision that the next release took in and named none of, once one more release is
+  in use. The end is accepted there since the host keeps the trees of the ended trial: a `stop` of the later release then takes the change along, or leaves
+  the campaign where it is with its change and names the file, as behind a `stop` of both. An edit that never became a revision and that the next release has
+  word for word goes with a `stop` of that one, whether the earlier trial goes on or has ended.
+- **Each host of the stage has a store from 0.3.301 on,** or the very version of the publisher. An earlier one loses the change, or stays for a wrong reason.
+  A host that is updated while the later release is in use there has both trees of the earlier trial and keeps the change.
+- **A host whose report is gone counts at `*`.** The list of the channel does not name it any more, and it can come back with the ended release. The publisher
+  has a copy of the last report of each host that it read, and the time of the first such look, so this needs no new record. A report that somebody deleted
+  holds each such trial until the host reports again. `forget` cannot name such a host, so a `stop` ends the trial by hand.
 - **A kit that two channels have on trial keeps each trial.** A shipment is judged by the hosts of both, so an end in one of them leaves the other one
   waiting for a word that no host gives.
 
@@ -36,4 +44,4 @@ trial with one later release takes five calls of the bucket, and one more for ea
 the release that stands which the head does not name, down to the one that it looks for and eight at most. It asks no further where the channel gives no answer.
 
 **What would change it:** a report that says of each change whether the release that stands has the file as the trial had it. The guard on changes can go for
-those, at hosts from 0.3.301 on. A second kit in two channels would ask for a rule of its own.
+those. A second kit in two channels would ask for a rule of its own.
